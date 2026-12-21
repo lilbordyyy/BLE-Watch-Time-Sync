@@ -26,3 +26,33 @@ jobs:
 
       - name: Run tests
         run: uv run pytest
+
+  android-app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Verify no INTERNET permission
+        run: '! grep -q "android.permission.INTERNET" app/src/main/AndroidManifest.xml'
+
+      - name: Run unit tests and assemble debug APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: watch-timesync-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

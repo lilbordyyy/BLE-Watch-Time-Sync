@@ -1,0 +1,46 @@
+package io.github.lilbordyyy.watchtimesync
+
+import io.github.lilbordyyy.watchtimesync.driver.StandardCtsDriver
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+
+class StandardCtsDriverTest {
+    private val driver = StandardCtsDriver()
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun encodeStandardTimestamp() {
+        val dt = ZonedDateTime.of(2026, 5, 13, 14, 30, 45, 500_000_000, ZoneOffset.ofHours(6))
+        val payload = driver.encodeTimePayload(dt)
+        assertEquals(10, payload.size)
+        assertEquals("ea07050d0e1e2d038001", payload.toHex())
+    }
+
+    @Test
+    fun encodeLeapDay() {
+        val dt = ZonedDateTime.of(2024, 2, 29, 12, 0, 0, 0, ZoneOffset.UTC)
+        assertEquals("e807021d0c0000040001", driver.encodeTimePayload(dt).toHex())
+    }
+
+    @Test
+    fun encodeMidnight() {
+        val dt = ZonedDateTime.of(2026, 1, 5, 0, 0, 0, 0, ZoneOffset.UTC)
+        assertEquals("ea070105000000010001", driver.encodeTimePayload(dt).toHex())
+    }
+
+    @Test
+    fun encodeEndOfDay() {
+        val dt = ZonedDateTime.of(2026, 12, 26, 23, 59, 59, 999_999_000, ZoneOffset.UTC)
+        assertEquals("ea070c1a173b3b06ff01", driver.encodeTimePayload(dt).toHex())
+    }
+
+    @Test
+    fun encodeSundayIsoWeekday() {
+        val dt = ZonedDateTime.of(2026, 12, 27, 8, 15, 0, 0, ZoneOffset.UTC)
+        assertEquals(7, dt.dayOfWeek.value)
+        assertEquals("ea070c1b080f00070001", driver.encodeTimePayload(dt).toHex())
+    }
+}

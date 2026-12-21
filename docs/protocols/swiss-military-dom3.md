@@ -4,6 +4,10 @@
 
 `PENDING CAPTURE`
 
+## Confidence
+
+`pending` (allowed values: `verified`, `inferred`, `public spec`, `pending`)
+
 ## Device Name / Chipset
 
 TBD (record exact advertised BLE local name and chipset if confirmed).
