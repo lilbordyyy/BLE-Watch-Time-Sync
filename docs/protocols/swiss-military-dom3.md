@@ -2,20 +2,22 @@
 
 ## Status
 
-`PENDING CAPTURE` (GATT layout verified; time-sync bytes still pending)
+`APK-EXTRACTED` (pending live watch confirmation)
 
 ## Confidence
 
-`pending` (allowed values: `verified`, `inferred`, `public spec`, `pending`)
+`inferred` (extracted from **SM Fit Pro** `com.smart.sm_fit_pro` `v2.1.0.2`, `versionCode=7956`, SMA BLE v3 protocol; pending live watch confirmation)
 
 ## Device Name / Chipset
 
-TBD (record exact advertised BLE local name and chipset if confirmed).
+Companion app: **SM Fit Pro** (`com.smart.sm_fit_pro`, SMA BLE v3). Record exact advertised BLE local name and chipset if confirmed.
 
-## Target Service UUID
+## Time-Sync Channel
 
-- `6e400001-b5a3-f393-e0a9-e50e24dcca9e` (Nordic UART Service, primary candidate)
-- `0000ae00-0000-1000-8000-00805f9b34fb` (secondary vendor channel)
+- **Service UUID:** `6e400001-b5a3-f393-e0a9-e50e24dcca9e` (Nordic UART Service)
+- **Write Characteristic UUID:** `6e400002-b5a3-f393-e0a9-e50e24dcca9e` (write with response)
+- **Notify Characteristic UUID:** `6e400003-b5a3-f393-e0a9-e50e24dcca9e` (enable CCCD `0x2902` notifications before writing)
+- Note: `0000ae00` / `0000ae01` / `0000ae02` is the JieLi OTA channel and is NOT used for time sync.
 
 ## Verified GATT Table (Address REDACTED)
 
@@ -27,27 +29,55 @@ Source: `Watch TimeSync` in-app GATT Inspector.
 | Service UUID | Characteristic UUID | Properties / Descriptors | Role |
 | --- | --- | --- | --- |
 | `00001800-0000-1000-8000-00805f9b34fb` | `00002a00-0000-1000-8000-00805f9b34fb` | `read`, `write` | Generic Access (Device Name) |
-| `6e400001-b5a3-f393-e0a9-e50e24dcca9e` | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` | `write`, `write-no-resp` | Nordic UART Service — RX (primary candidate) |
-| `6e400001-b5a3-f393-e0a9-e50e24dcca9e` | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` | `notify`, CCCD `0x2902` | Nordic UART Service — TX (primary candidate) |
-| `0000ae00-0000-1000-8000-00805f9b34fb` | `0000ae01-0000-1000-8000-00805f9b34fb` | `write-no-resp` | Secondary vendor channel (write) |
-| `0000ae00-0000-1000-8000-00805f9b34fb` | `0000ae02-0000-1000-8000-00805f9b34fb` | `notify`, CCCD `0x2902` | Secondary vendor channel (notify) |
+| `6e400001-b5a3-f393-e0a9-e50e24dcca9e` | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` | `write`, `write-no-resp` | **Time-sync write** (SMA BLE v3) |
+| `6e400001-b5a3-f393-e0a9-e50e24dcca9e` | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` | `notify`, CCCD `0x2902` | **Time-sync notify** (SMA BLE v3) |
+| `0000ae00-0000-1000-8000-00805f9b34fb` | `0000ae01-0000-1000-8000-00805f9b34fb` | `write-no-resp` | JieLi OTA (unused for time sync) |
+| `0000ae00-0000-1000-8000-00805f9b34fb` | `0000ae02-0000-1000-8000-00805f9b34fb` | `notify`, CCCD `0x2902` | JieLi OTA (unused for time sync) |
 
 ## Handshake / Auth / Bonding Notes
 
-TBD. Document whether bonding, pairing, or a multi-step command handshake is required before time sync writes are accepted.
+Enable CCCD (`0x2902`) notifications on `6e400003` before writing. Send two frames sequentially with response:
 
-## Packet Byte Layout Table
+1. `TIME_ZONE` (10 bytes)
+2. `TIME` (15 bytes)
+
+## Packet Byte Layout Table (SMA BLE v3 Frame)
+
+### Common Header (9 bytes)
 
 | Offset | Field | Type / Endianness | Notes |
 | --- | --- | --- | --- |
-| TBD | TBD | TBD | Fill only from verified capture |
+| `0` | Magic | `uint8` | Constant `0xAB` |
+| `1` | Version / Flags | `uint8` | `0x01` |
+| `2..3` | Length | `uint16` BE | `data.length + 3` (`0x0004` for `TIME_ZONE`, `0x0009` for `TIME`) |
+| `4..5` | CRC-16 | `uint16` BE | CRC-16/ARC over bytes `[6..end]` |
+| `6` | Command | `uint8` | `0x02` |
+| `7` | Key | `uint8` | `0x02` (`TIME_ZONE`) or `0x01` (`TIME`) |
+| `8` | Key Flag | `uint8` | `0x00` (`UPDATE`) |
+
+### Packet 1: `TIME_ZONE` (10 bytes total)
+
+| Offset | Field | Type / Endianness | Notes |
+| --- | --- | --- | --- |
+| `9` | UTC Offset | `int8` | `utcOffsetSeconds / 900` (15-min units; e.g., UTC+6 -> `24` / `0x18`, UTC-5 -> `-20` / `0xEC`) |
+
+### Packet 2: `TIME` (15 bytes total)
+
+| Offset | Field | Type / Endianness | Notes |
+| --- | --- | --- | --- |
+| `9` | Year | `uint8` | `year - 2000` (`2000..2255`) |
+| `10` | Month | `uint8` | `1..12` |
+| `11` | Day | `uint8` | `1..31` |
+| `12` | Hour | `uint8` | `0..23` |
+| `13` | Minute | `uint8` | `0..59` |
+| `14` | Second | `uint8` | `0..59` |
 
 ## Checksum / CRC Algorithm
 
-TBD.
+**CRC-16/ARC (IBM)**: reflected polynomial `0xA001`, initial value `0x0000`, no final XOR. Computed over bytes `[6..end]` (command + key + keyFlag + data) and stored big-endian at offsets `4..5`.
 
-## Verified Reference Capture
+Known check vector: `CRC-16/ARC("123456789") = 0xBB3D`.
 
-- Timestamp: TBD
-- Timezone / Offset: TBD
-- Hex Payload: TBD
+## Reference Capture
+
+- Live watch confirmation: Pending

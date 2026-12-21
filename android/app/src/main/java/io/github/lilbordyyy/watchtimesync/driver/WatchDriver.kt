@@ -3,12 +3,17 @@ package io.github.lilbordyyy.watchtimesync.driver
 import java.time.ZonedDateTime
 import java.util.UUID
 
-enum class DriverConfidence(val label: String) {
-    VERIFIED("verified"),
-    PUBLIC_SPEC("public spec"),
-    INFERRED("inferred"),
-    PENDING("pending"),
+enum class DriverConfidence(val label: String, val badgeText: String) {
+    VERIFIED("verified", "Verified"),
+    PUBLIC_SPEC("public spec", "Public Spec"),
+    INFERRED("inferred", "APK-Extracted"),
+    PENDING("pending", "Pending"),
 }
+
+data class GattNotifyTarget(
+    val serviceUuid: UUID,
+    val characteristicUuid: UUID,
+)
 
 data class GattWriteCommand(
     val serviceUuid: UUID,
@@ -39,6 +44,8 @@ interface WatchDriver {
     val displayName: String
     val confidence: DriverConfidence
     val serviceUuids: List<UUID>
+    val notifyTargets: List<GattNotifyTarget>
+        get() = emptyList()
 
     fun matchScore(name: String?, advertisedUuids: List<UUID>): Int
 
@@ -47,5 +54,7 @@ interface WatchDriver {
     fun buildSyncCommands(now: ZonedDateTime): List<GattWriteCommand>
 
     fun canWriteSafely(): Boolean =
-        confidence == DriverConfidence.VERIFIED || confidence == DriverConfidence.PUBLIC_SPEC
+        confidence == DriverConfidence.VERIFIED ||
+            confidence == DriverConfidence.PUBLIC_SPEC ||
+            confidence == DriverConfidence.INFERRED
 }
