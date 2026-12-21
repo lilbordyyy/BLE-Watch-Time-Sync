@@ -50,6 +50,13 @@ jobs:
       - name: Run unit tests and assemble debug APK
         run: gradle testDebugUnitTest assembleDebug --no-daemon
 
+      - name: Verify no INTERNET permission in merged manifests
+        run: |
+          if grep -rn "android.permission.INTERNET" app/build/intermediates/merged_manifests/; then
+            echo "ERROR: android.permission.INTERNET found in merged manifest"
+            exit 1
+          fi
+
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
