@@ -41,6 +41,15 @@ uv run watch-timesync sync --driver cts --address 00:00:00:00:00:00 --dry-run
 uv run watch-timesync sync --driver cts --address XX:XX:XX:XX:XX:XX
 ```
 
+## Android App (`Watch TimeSync`)
+
+The offline Kotlin/Jetpack Compose app lives in `android/` (see [docs/ANDROID_SPEC.md](docs/ANDROID_SPEC.md)).
+
+- Requests Bluetooth permissions only — **no `INTERNET` permission** (enforced in CI).
+- Blocks live time-sync writes for drivers marked `pending` or `inferred`.
+- Includes an in-app GATT Inspector with a **Copy Report** button (MAC address redacted by default).
+- Download the latest debug APK from the `watch-timesync-debug-apk` artifact on GitHub Actions runs.
+
 ## Checks
 
 ```bash
