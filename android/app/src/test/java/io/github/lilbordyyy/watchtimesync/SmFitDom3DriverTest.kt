@@ -91,4 +91,47 @@ class SmFitDom3DriverTest {
         assertEquals("sm_fit_dom3", DriverRegistry.findById("fitcloud_dom3")?.id)
         assertEquals("sm_fit_dom3", DriverRegistry.findById("swiss_military_dom3")?.id)
     }
+
+    @Test
+    fun buildsIdentityAndSessionFramesWithValidCrcs() {
+        val identity = driver.buildIdentityCommand(0x12345678).payload
+        assertEquals(13, identity.size)
+        assertEquals(0xAB.toByte(), identity[0])
+        assertEquals(0x01.toByte(), identity[1])
+        assertEquals(7, readUint16Be(identity, 2))
+        assertEquals(SmFitDom3Driver.crc16Arc(identity, 6), readUint16Be(identity, 4))
+        assertEquals(0x03.toByte(), identity[6])
+        assertEquals(0x01.toByte(), identity[7])
+        assertEquals(0x20.toByte(), identity[8])
+        assertEquals(0x12.toByte(), identity[9])
+        assertEquals(0x78.toByte(), identity[12])
+
+        val session = driver.buildSessionCommand(0x01020304).payload
+        assertEquals(13, session.size)
+        assertEquals(0xAB.toByte(), session[0])
+        assertEquals(0x01.toByte(), session[1])
+        assertEquals(7, readUint16Be(session, 2))
+        assertEquals(SmFitDom3Driver.crc16Arc(session, 6), readUint16Be(session, 4))
+        assertEquals(0x03.toByte(), session[6])
+        assertEquals(0x02.toByte(), session[7])
+        assertEquals(0x20.toByte(), session[8])
+        assertEquals(0x01.toByte(), session[9])
+        assertEquals(0x04.toByte(), session[12])
+    }
+
+    @Test
+    fun parsesNotificationFrameAndDetectsNackAndSessionId() {
+        val nack = byteArrayOf(0xAB.toByte(), 0x31, 0x00, 0x03, 0x00, 0x00, 0x03, 0x02, 0x20)
+        val parsedNack = SmFitDom3Driver.parseNotificationFrame(nack)
+        assertTrue(parsedNack != null && parsedNack.isNack && parsedNack.isReply)
+        assertEquals(99, SmFitDom3Driver.extractSessionId(parsedNack, fallbackId = 99))
+
+        val ack = byteArrayOf(
+            0xAB.toByte(), 0x11, 0x00, 0x07, 0x00, 0x00, 0x03, 0x01, 0x20,
+            0x00, 0x01, 0x02, 0x03,
+        )
+        val parsedAck = SmFitDom3Driver.parseNotificationFrame(ack)
+        assertTrue(parsedAck != null && !parsedAck.isNack && parsedAck.isReply)
+        assertEquals(0x00010203, SmFitDom3Driver.extractSessionId(parsedAck, fallbackId = 99))
+    }
 }

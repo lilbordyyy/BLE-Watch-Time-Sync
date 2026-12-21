@@ -82,3 +82,20 @@ def test_sm_fit_dom3_matching_and_registry_aliases() -> None:
     assert ids == ["cts", "kospet_tank_t2", "sm_fit_dom3"]
     assert get_driver("fitcloud_dom3").id == "sm_fit_dom3"
     assert get_driver("swiss_military_dom3").id == "sm_fit_dom3"
+
+
+def test_sm_fit_dom3_identity_and_session_frames() -> None:
+    driver = SmFitDom3Driver()
+    identity = driver.encode_identity(0x12345678)
+    assert len(identity) == 13
+    magic, ver, length, crc = struct.unpack_from(">BBHH", identity, 0)
+    assert (magic, ver, length) == (0xAB, 0x01, 7)
+    assert crc == crc16_arc(identity[6:])
+    assert identity[6:] == bytes([0x03, 0x01, 0x20, 0x12, 0x34, 0x56, 0x78])
+
+    session = driver.encode_session(0x01020304)
+    assert len(session) == 13
+    magic, ver, length, crc = struct.unpack_from(">BBHH", session, 0)
+    assert (magic, ver, length) == (0xAB, 0x01, 7)
+    assert crc == crc16_arc(session[6:])
+    assert session[6:] == bytes([0x03, 0x02, 0x20, 0x01, 0x02, 0x03, 0x04])
