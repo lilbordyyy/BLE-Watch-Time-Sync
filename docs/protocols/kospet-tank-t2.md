@@ -2,20 +2,22 @@
 
 ## Status
 
-`PENDING CAPTURE` (GATT layout verified; time-sync bytes still pending)
+`APK-EXTRACTED` (pending live watch confirmation)
 
 ## Confidence
 
-`pending` (allowed values: `verified`, `inferred`, `public spec`, `pending`)
+`inferred` (extracted from `com.yc.kospetfit` `v1.0.29`, `versionCode=176`; pending live watch confirmation)
 
 ## Device Name / Chipset
 
 Realtek-based BLE chipset (inferred from Realtek chip/DFU services below). Record exact advertised local name if confirmed.
 
-## Target Service UUID
+## Time-Sync Channel
 
-- Observed scan advertisement UUID: `00005536-0000-1000-8000-00805f9b34fb` (not present as a GATT service in the connected table below; confirm role during capture).
-- Candidate vendor command/data services: `000055ff`, `000056ff`, `000060ff`, `000061ff` (base `-0000-1000-8000-00805f9b34fb`).
+- **Service UUID:** `000055ff-0000-1000-8000-00805f9b34fb`
+- **Write Characteristic UUID:** `000033f1-0000-1000-8000-00805f9b34fb` (write with response)
+- **Notify Characteristic UUID:** `000033f2-0000-1000-8000-00805f9b34fb` (enable CCCD `0x2902` notifications before writing)
+- Observed scan advertisement UUID: `00005536-0000-1000-8000-00805f9b34fb` (not present as a GATT service in the connected table below).
 
 ## Verified GATT Table (Address REDACTED)
 
@@ -33,18 +35,18 @@ Source: `Watch TimeSync` in-app GATT Inspector.
 | `00001800-0000-1000-8000-00805f9b34fb` | `00002a00`, `00002a01`, `00002a04`, `00002aa6` | `read` | Generic Access |
 | `0000180f-0000-1000-8000-00805f9b34fb` | `00002a19-0000-1000-8000-00805f9b34fb` | `read`, `notify`, CCCD `0x2902` | Battery Level |
 
-### Candidate Vendor Command / Data Services
+### Vendor Command / Data Services
 
-| Service UUID | Characteristic UUID | Properties / Descriptors |
-| --- | --- | --- |
-| `000055ff-0000-1000-8000-00805f9b34fb` | `000033f1` | `read`, `write` |
-| `000055ff-0000-1000-8000-00805f9b34fb` | `000033f2` | `notify`, CCCD `0x2902` |
-| `000056ff-0000-1000-8000-00805f9b34fb` | `000034f1` | `read`, `write-no-resp` |
-| `000056ff-0000-1000-8000-00805f9b34fb` | `000034f2` | `notify`, CCCD `0x2902` |
-| `000060ff-0000-1000-8000-00805f9b34fb` | `00006001` | `read`, `write` |
-| `000060ff-0000-1000-8000-00805f9b34fb` | `00006002` | `notify`, CCCD `0x2902` |
-| `000061ff-0000-1000-8000-00805f9b34fb` | `00006101` | `read`, `write-no-resp` |
-| `000061ff-0000-1000-8000-00805f9b34fb` | `00006102` | `notify`, CCCD `0x2902` |
+| Service UUID | Characteristic UUID | Properties / Descriptors | Notes |
+| --- | --- | --- | --- |
+| `000055ff-0000-1000-8000-00805f9b34fb` | `000033f1` | `read`, `write` | **Time-sync write** |
+| `000055ff-0000-1000-8000-00805f9b34fb` | `000033f2` | `notify`, CCCD `0x2902` | **Time-sync notify** |
+| `000056ff-0000-1000-8000-00805f9b34fb` | `000034f1` | `read`, `write-no-resp` | Secondary vendor write |
+| `000056ff-0000-1000-8000-00805f9b34fb` | `000034f2` | `notify`, CCCD `0x2902` | Secondary vendor notify |
+| `000060ff-0000-1000-8000-00805f9b34fb` | `00006001` | `read`, `write` | Auxiliary vendor service |
+| `000060ff-0000-1000-8000-00805f9b34fb` | `00006002` | `notify`, CCCD `0x2902` | Auxiliary vendor notify |
+| `000061ff-0000-1000-8000-00805f9b34fb` | `00006101` | `read`, `write-no-resp` | Auxiliary vendor service |
+| `000061ff-0000-1000-8000-00805f9b34fb` | `00006102` | `notify`, CCCD `0x2902` | Auxiliary vendor notify |
 
 ### Do-Not-Touch Realtek Chip / DFU Services
 
@@ -58,20 +60,27 @@ Source: `Watch TimeSync` in-app GATT Inspector.
 
 ## Handshake / Auth / Bonding Notes
 
-TBD. Document whether bonding, pairing, or a multi-step command handshake is required before time sync writes are accepted.
+Enable CCCD (`0x2902`) notifications on `000033f2` before writing the time command. No separate auth or handshake bytes are required for time sync.
 
-## Packet Byte Layout Table
+## Packet Byte Layout Table (8 bytes total)
 
 | Offset | Field | Type / Endianness | Notes |
 | --- | --- | --- | --- |
-| TBD | TBD | TBD | Fill only from verified capture |
+| `0` | Command ID | `uint8` | Constant `0xA3` |
+| `1` | Year (high byte) | `uint8` | `(year >> 8) & 0xFF` (`uint16` BE) |
+| `2` | Year (low byte) | `uint8` | `year & 0xFF` |
+| `3` | Month | `uint8` | `1..12` |
+| `4` | Day | `uint8` | `1..31` |
+| `5` | Hour | `uint8` | `0..23` |
+| `6` | Minute | `uint8` | `0..59` |
+| `7` | Second | `uint8` | `0..59` |
 
 ## Checksum / CRC Algorithm
 
-TBD.
+None.
 
-## Verified Reference Capture
+## Reference Test Vector
 
-- Timestamp: TBD
-- Timezone / Offset: TBD
-- Hex Payload: TBD
+- Timestamp: `2026-12-21T21:30:45+06:00`
+- Hex Payload: `A307EA0C15151E2D`
+- Live watch confirmation: Pending

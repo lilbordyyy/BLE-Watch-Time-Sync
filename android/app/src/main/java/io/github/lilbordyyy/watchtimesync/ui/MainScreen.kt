@@ -132,7 +132,7 @@ fun MainScreen(
                             Text(text = watch.name, style = MaterialTheme.typography.titleSmall)
                             Text(
                                 text = if (driver != null) {
-                                    "${driver.displayName} (${driver.confidence.label})"
+                                    "${driver.displayName} [${driver.confidence.badgeText}]"
                                 } else {
                                     "Unmatched driver"
                                 },
@@ -201,7 +201,7 @@ fun MainScreen(
                                 )
                                 if (item.matchedDriverName != null && item.matchedConfidence != null) {
                                     Text(
-                                        text = "Match: ${item.matchedDriverName} (${item.matchedConfidence.label})",
+                                        text = "Match: ${item.matchedDriverName} [${item.matchedConfidence.badgeText}]",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.primary,
                                     )

@@ -1,0 +1,63 @@
+"""Clean-room Kospet Tank T2 BLE time-sync driver (8-byte 0xA3 command)."""
+
+from __future__ import annotations
+
+import struct
+from collections.abc import Sequence
+from datetime import datetime
+
+from bleak import BleakClient
+
+from ble_watch_timesync.driver import WatchDriver, require_aware_datetime
+
+_CMD_SET_TIME = 0xA3
+
+
+class KospetT2Driver(WatchDriver):
+    """Driver for Kospet Tank T2 (confidence: inferred, pending live confirmation)."""
+
+    id = "kospet_tank_t2"
+    display_name = "Kospet Tank T2"
+    ADVERTISED_SERVICE_UUID = "00005536-0000-1000-8000-00805f9b34fb"
+    TIME_SERVICE_UUID = "000055ff-0000-1000-8000-00805f9b34fb"
+    TIME_WRITE_CHAR_UUID = "000033f1-0000-1000-8000-00805f9b34fb"
+    TIME_NOTIFY_CHAR_UUID = "000033f2-0000-1000-8000-00805f9b34fb"
+    service_uuids = (ADVERTISED_SERVICE_UUID,)
+
+    def matches_device(self, name: str | None, service_uuids: Sequence[str]) -> bool:
+        upper_name = (name or "").upper()
+        if "TANK T2" in upper_name or "TANK_T2" in upper_name:
+            return True
+        advertised = {uuid.lower() for uuid in service_uuids}
+        return self.ADVERTISED_SERVICE_UUID in advertised or any("5536" in u for u in advertised)
+
+    def encode_time_payload(self, dt: datetime) -> bytes:
+        """Encode a timezone-aware datetime into the 8-byte 0xA3 Tank T2 command."""
+        require_aware_datetime(dt)
+        return struct.pack(
+            ">BHBBBBB",
+            _CMD_SET_TIME,
+            dt.year,
+            dt.month,
+            dt.day,
+            dt.hour,
+            dt.minute,
+            dt.second,
+        )
+
+    async def sync(self, client: BleakClient, dt: datetime) -> bytes:
+        """Enable notifications on 0x33F2, then write the 8-byte command to 0x33F1."""
+        payload = self.encode_time_payload(dt)
+
+        def _ignore_notify(_handle: object, _data: bytearray) -> None:
+            return None
+
+        await client.start_notify(self.TIME_NOTIFY_CHAR_UUID, _ignore_notify)
+        try:
+            await client.write_gatt_char(self.TIME_WRITE_CHAR_UUID, payload, response=True)
+        finally:
+            try:
+                await client.stop_notify(self.TIME_NOTIFY_CHAR_UUID)
+            except Exception:
+                pass
+        return payload

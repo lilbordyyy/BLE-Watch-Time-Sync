@@ -1,0 +1,51 @@
+package io.github.lilbordyyy.watchtimesync
+
+import io.github.lilbordyyy.watchtimesync.driver.DriverConfidence
+import io.github.lilbordyyy.watchtimesync.driver.KospetT2Driver
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.util.UUID
+
+class KospetT2DriverTest {
+    private val driver = KospetT2Driver()
+
+    private fun ByteArray.toHexUpper(): String = joinToString("") { "%02X".format(it) }
+
+    @Test
+    fun encodesExpectedEightByteTimeCommand() {
+        val dt = ZonedDateTime.of(2026, 12, 21, 21, 30, 45, 0, ZoneOffset.ofHours(6))
+        val commands = driver.buildSyncCommands(dt)
+
+        assertEquals(1, commands.size)
+        val cmd = commands.first()
+        assertEquals(KospetT2Driver.TIME_SERVICE_UUID, cmd.serviceUuid)
+        assertEquals(KospetT2Driver.TIME_WRITE_CHAR_UUID, cmd.characteristicUuid)
+        assertTrue(cmd.withResponse)
+        assertEquals(8, cmd.payload.size)
+        assertEquals("A307EA0C15151E2D", cmd.payload.toHexUpper())
+    }
+
+    @Test
+    fun driverMetadataAndNotifyTargetMatchSpec() {
+        assertEquals(DriverConfidence.INFERRED, driver.confidence)
+        assertTrue(driver.canWriteSafely())
+        assertEquals(1, driver.notifyTargets.size)
+        assertEquals(
+            UUID.fromString("000055ff-0000-1000-8000-00805f9b34fb"),
+            driver.notifyTargets.first().serviceUuid,
+        )
+        assertEquals(
+            UUID.fromString("000033f2-0000-1000-8000-00805f9b34fb"),
+            driver.notifyTargets.first().characteristicUuid,
+        )
+    }
+
+    @Test
+    fun batteryOnlyAdvertisementDoesNotMatch() {
+        val batteryService = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
+        assertEquals(0, driver.matchScore("Random Battery Device", listOf(batteryService)))
+    }
+}

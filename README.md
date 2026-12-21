@@ -46,7 +46,8 @@ uv run watch-timesync sync --driver cts --address XX:XX:XX:XX:XX:XX
 The offline Kotlin/Jetpack Compose app lives in `android/` (see [docs/ANDROID_SPEC.md](docs/ANDROID_SPEC.md)).
 
 - Requests Bluetooth permissions only — **no `INTERNET` permission** (enforced in CI).
-- Blocks live time-sync writes for drivers marked `pending` or `inferred`.
+- Enables CCCD (`0x2902`) notifications when required by a driver before sending time writes.
+- Blocks live time-sync writes for `pending` drivers; supports `verified`, `public spec`, and `inferred` (APK-extracted) drivers (`kospet_tank_t2`, `sm_fit_dom3` for SM Fit Pro, and `cts`).
 - Includes an in-app GATT Inspector with a **Copy Report** button (MAC address redacted by default).
 - Download the latest debug APK from the `watch-timesync-debug-apk` artifact on GitHub Actions runs.
 
