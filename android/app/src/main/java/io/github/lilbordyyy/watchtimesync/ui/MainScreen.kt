@@ -48,6 +48,8 @@ fun MainScreen(
     onCopyReport: (String) -> Unit,
     onDismissReport: () -> Unit,
 ) {
+    val isBusy = syncState is SyncState.Scanning || syncState is SyncState.Connecting
+
     Scaffold { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -96,7 +98,7 @@ fun MainScreen(
             item {
                 Button(
                     onClick = onScan,
-                    enabled = hasPermissions && syncState !is SyncState.Scanning,
+                    enabled = hasPermissions && !isBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(if (syncState is SyncState.Scanning) "Scanning..." else "Scan Nearby Watches")
@@ -167,17 +169,21 @@ fun MainScreen(
                             ) {
                                 Button(
                                     onClick = { onSyncWatch(watch) },
-                                    enabled = hasPermissions && canSync,
+                                    enabled = hasPermissions && canSync && !isBusy,
                                 ) {
                                     Text(
-                                        text = if (canSync) "Sync Time" else "Protocol pending",
+                                        text = when {
+                                            driver == null -> "Unsupported"
+                                            canSync -> "Sync Time"
+                                            else -> "Protocol pending"
+                                        },
                                         maxLines = 1,
                                         softWrap = false,
                                     )
                                 }
                                 OutlinedButton(
                                     onClick = { onInspectWatch(watch) },
-                                    enabled = hasPermissions,
+                                    enabled = hasPermissions && !isBusy,
                                 ) {
                                     Text(
                                         text = "Inspect",

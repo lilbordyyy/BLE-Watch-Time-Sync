@@ -10,7 +10,7 @@
 
 ## Device Name / Chipset
 
-Companion app: **SM Fit Pro** (`com.smart.sm_fit_pro`, SMA BLE v3). Record exact advertised BLE local name and chipset if confirmed.
+Companion app: **SM Fit Pro** (`com.smart.sm_fit_pro`, SMA BLE v3). Match on advertised name tokens `DOM 3`, `DOM3`, or `SMDOM3`.
 
 ## Time-Sync Channel
 

@@ -28,7 +28,6 @@ import io.github.lilbordyyy.watchtimesync.data.WatchStore
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.ui.MainScreen
 import kotlinx.coroutines.launch
-import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
@@ -75,12 +74,20 @@ class MainActivity : ComponentActivity() {
                     },
                     onSyncWatch = { watch -> syncWatch(watch) },
                     onInspectWatch = { watch -> inspectWatch(watch) },
-                    onRemoveWatch = { watch -> savedWatches = watchStore.removeWatch(watch.address) },
+                    onRemoveWatch = { watch ->
+                        bleManager.clearSession(watch.address)
+                        savedWatches = watchStore.removeWatch(watch.address)
+                    },
                     onCopyReport = { reportText -> copyToClipboard(reportText) },
                     onDismissReport = { inspectionReport = null },
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hasPermissions = checkBlePermissions()
     }
 
     private fun requiredPermissions(): Array<String> {
@@ -125,17 +132,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncWatch(watch: SavedWatch) {
+        if (!bleManager.isBluetoothReady()) {
+            syncState = SyncState.Error("Enable Bluetooth first")
+            return
+        }
         val driver = watch.driverId?.let { DriverRegistry.findById(it) }
-        if (driver == null || !driver.canWriteSafely()) {
+        if (driver == null) {
+            syncState = SyncState.Error("Unsupported watch driver")
+            return
+        }
+        if (!driver.canWriteSafely()) {
             syncState = SyncState.Error("Protocol pending capture")
             return
         }
         syncState = SyncState.Connecting(watch.name)
         lifecycleScope.launch {
             try {
-                val now = ZonedDateTime.now()
-                bleManager.syncTime(watch.address, driver, now)
-                val ts = now.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                val syncedAt = bleManager.syncTime(watch.address, driver)
+                val ts = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                 savedWatches = watchStore.markSynced(watch.address, ts)
                 syncState = SyncState.Synced(watch.name, ts)
             } catch (exc: Exception) {
@@ -145,6 +159,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun inspectWatch(watch: SavedWatch) {
+        if (!bleManager.isBluetoothReady()) {
+            syncState = SyncState.Error("Enable Bluetooth first")
+            return
+        }
         syncState = SyncState.Connecting(watch.name)
         lifecycleScope.launch {
             try {
@@ -159,6 +177,6 @@ class MainActivity : ComponentActivity() {
     private fun copyToClipboard(text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         clipboard.setPrimaryClip(ClipData.newPlainText("GATT Report", text))
-        syncState = SyncState.Idle
+        syncState = SyncState.Info("Copied GATT report")
     }
 }

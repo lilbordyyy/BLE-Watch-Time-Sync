@@ -10,7 +10,7 @@
 
 ## Device Name / Chipset
 
-Realtek-based BLE chipset (inferred from Realtek chip/DFU services below). Record exact advertised local name if confirmed.
+Realtek-based BLE chipset (inferred from Realtek chip/DFU services below). Match on advertised name token `TANK T2` / `TANK_T2` or exact advertisement UUID `00005536-0000-1000-8000-00805f9b34fb`.
 
 ## Time-Sync Channel
 

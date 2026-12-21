@@ -100,6 +100,10 @@ class SmFitDom3Driver : WatchDriver {
         val isNack: Boolean,
         val isReply: Boolean,
     ) {
+        fun matchesReply(expectedCmd: Int, expectedKey: Int): Boolean {
+            return isReply && ((cmd == -1 && key == -1) || (cmd == expectedCmd && key == expectedKey))
+        }
+
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is SmaFrame) return false
@@ -134,14 +138,21 @@ class SmFitDom3Driver : WatchDriver {
         private const val HEADER_FLAG_REPLY = 0x10
         private const val HEADER_FLAG_NACK = 0x20
 
-        private const val CMD_SET: Byte = 0x02
-        private const val KEY_TIME: Byte = 0x01
-        private const val KEY_TIME_ZONE: Byte = 0x02
+        const val CMD_SET_INT = 0x02
+        const val KEY_TIME_INT = 0x01
+        const val KEY_TIME_ZONE_INT = 0x02
+        const val CMD_SESSION_INT = 0x03
+        const val KEY_IDENTITY_INT = 0x01
+        const val KEY_SESSION_INT = 0x02
+
+        private const val CMD_SET: Byte = CMD_SET_INT.toByte()
+        private const val KEY_TIME: Byte = KEY_TIME_INT.toByte()
+        private const val KEY_TIME_ZONE: Byte = KEY_TIME_ZONE_INT.toByte()
         private const val FLAG_UPDATE: Byte = 0x00
 
-        private const val CMD_SESSION: Byte = 0x03
-        private const val KEY_IDENTITY: Byte = 0x01
-        private const val KEY_SESSION: Byte = 0x02
+        private const val CMD_SESSION: Byte = CMD_SESSION_INT.toByte()
+        private const val KEY_IDENTITY: Byte = KEY_IDENTITY_INT.toByte()
+        private const val KEY_SESSION: Byte = KEY_SESSION_INT.toByte()
         private const val FLAG_CREATE: Byte = 0x20
 
         /**
@@ -163,17 +174,33 @@ class SmFitDom3Driver : WatchDriver {
         }
 
         fun parseNotificationFrame(bytes: ByteArray): SmaFrame? {
-            if (bytes.size < 9 || bytes[0] != MAGIC) return null
+            if (bytes.size < 6 || bytes[0] != MAGIC) return null
             val headerFlags = bytes[1].toInt() and 0xFF
             val isReply = (headerFlags and HEADER_FLAG_REPLY) != 0
             val isNack = (headerFlags and HEADER_FLAG_NACK) != 0
+            val bodyLen = ((bytes[2].toInt() and 0xFF) shl 8) or (bytes[3].toInt() and 0xFF)
+
+            if (bodyLen == 0) {
+                return SmaFrame(
+                    headerFlags = headerFlags,
+                    cmd = -1,
+                    key = -1,
+                    flag = -1,
+                    payload = ByteArray(0),
+                    isNack = isNack,
+                    isReply = isReply,
+                )
+            }
+
+            if (bytes.size < 9 || bytes.size < 6 + bodyLen) {
+                return null
+            }
+
             val cmd = bytes[6].toInt() and 0xFF
             val key = bytes[7].toInt() and 0xFF
             val flag = bytes[8].toInt() and 0xFF
-            val bodyLen = ((bytes[2].toInt() and 0xFF) shl 8) or (bytes[3].toInt() and 0xFF)
             val dataLen = (bodyLen - 3).coerceAtLeast(0)
-            val end = (9 + dataLen).coerceAtMost(bytes.size)
-            val payload = bytes.copyOfRange(9, end)
+            val payload = bytes.copyOfRange(9, 9 + dataLen)
             return SmaFrame(
                 headerFlags = headerFlags,
                 cmd = cmd,

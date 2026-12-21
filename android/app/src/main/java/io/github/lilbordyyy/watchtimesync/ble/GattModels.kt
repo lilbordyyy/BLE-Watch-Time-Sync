@@ -80,5 +80,6 @@ sealed class SyncState(val message: String) {
     data class Connecting(val target: String) : SyncState("Connecting to $target...")
     data class Synced(val target: String, val timestampIso: String) : SyncState("Synced $target")
     data class Inspected(val target: String) : SyncState("Inspected $target")
+    data class Info(val text: String) : SyncState(text)
     data class Error(val reason: String) : SyncState("Error: $reason")
 }

@@ -44,9 +44,18 @@ class WatchStore(context: Context) {
     }
 
     fun upsertWatch(watch: SavedWatch): List<SavedWatch> {
-        val updated = loadWatches()
-            .filterNot { it.address.equals(watch.address, ignoreCase = true) }
-            .plus(watch)
+        val current = loadWatches()
+        val index = current.indexOfFirst { it.address.equals(watch.address, ignoreCase = true) }
+        val updated = if (index >= 0) {
+            val existing = current[index]
+            val merged = watch.copy(
+                driverId = watch.driverId ?: existing.driverId,
+                lastSyncedIso = watch.lastSyncedIso ?: existing.lastSyncedIso,
+            )
+            current.toMutableList().apply { set(index, merged) }
+        } else {
+            current.plus(watch)
+        }
         saveWatches(updated)
         return updated
     }

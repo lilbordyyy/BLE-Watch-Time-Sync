@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   python-poc:
     runs-on: ubuntu-latest
@@ -52,7 +55,13 @@ jobs:
 
       - name: Verify no INTERNET permission in merged manifests
         run: |
-          if grep -rn "android.permission.INTERNET" app/build/intermediates/merged_manifests/; then
+          shopt -s globstar nullglob
+          manifests=(app/build/intermediates/merged_manifests/**/AndroidManifest.xml)
+          if [ ${#manifests[@]} -eq 0 ]; then
+            echo "ERROR: No merged AndroidManifest.xml files found"
+            exit 1
+          fi
+          if grep -rn "android.permission.INTERNET" "${manifests[@]}"; then
             echo "ERROR: android.permission.INTERNET found in merged manifest"
             exit 1
           fi

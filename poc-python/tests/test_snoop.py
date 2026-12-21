@@ -197,3 +197,48 @@ def test_cli_parse_snoop_filters_writes_and_handle(
     assert "0102" in out
     assert "NOTIFY" not in out
     assert "0506" not in out
+
+
+def test_handles_extreme_timestamps_safely() -> None:
+    frame = _build_att_acl_frame(0x52, 0x001A, b"\x01")
+    rec_zero = struct.pack(">IIIIQ", len(frame), len(frame), 0, 0, 0) + frame
+    rec_max = struct.pack(">IIIIQ", len(frame), len(frame), 0, 0, 0xFFFFFFFFFFFFFFFF) + frame
+    packets = parse_btsnoop_bytes(_build_header(DATALINK_H4) + rec_zero + rec_max)
+    assert len(packets) == 2
+    assert packets[0].timestamp.tzinfo == UTC
+    assert packets[1].timestamp.tzinfo == UTC
+
+
+def test_corrupt_and_oversized_zip_archives(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    corrupt = tmp_path / "corrupt.zip"
+    corrupt.write_bytes(b"PK\x03\x04corrupt")
+    with pytest.raises(ValueError, match="Corrupt zip"):
+        parse_btsnoop_file(corrupt)
+
+    exit_code = main(["parse-snoop", str(corrupt)])
+    assert exit_code == 1
+    assert "Failed to parse BTSnoop file" in capsys.readouterr().err
+
+    ts = datetime(2026, 7, 4, 15, 0, 0, tzinfo=UTC)
+    snoop_bytes = _build_header(DATALINK_H4) + _build_record(
+        _build_att_acl_frame(0x12, 0x001A, b"\xca\xfe"), flags=0, ts=ts
+    )
+    big_zip = tmp_path / "big.zip"
+    with zipfile.ZipFile(big_zip, "w") as zf:
+        zf.writestr("btsnoop_hci.log", snoop_bytes)
+
+    with pytest.raises(ValueError, match="exceeds max size"):
+        parse_btsnoop_file(big_zip, max_bytes=16)
+
+
+def test_cli_rejects_negative_limit_and_non_positive_timeout(tmp_path: Path) -> None:
+    dummy = tmp_path / "empty.log"
+    dummy.write_bytes(_build_header(DATALINK_H4))
+    with pytest.raises(SystemExit):
+        main(["parse-snoop", str(dummy), "--limit", "-1"])
+    with pytest.raises(SystemExit):
+        main(["scan", "--timeout", "0"])
+    with pytest.raises(SystemExit):
+        main(["sync", "--driver", "cts", "--address", "00:00:00:00:00:00", "--timeout", "-2"])

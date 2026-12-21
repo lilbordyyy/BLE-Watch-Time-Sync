@@ -6,7 +6,7 @@ import fnmatch
 import struct
 import zipfile
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +15,7 @@ BTSNOOP_MAGIC = b"btsnoop\x00"
 BTSNOOP_VERSION = 1
 DATALINK_H1 = 1001
 DATALINK_H4 = 1002
+DEFAULT_MAX_ZIP_BYTES = 256 * 1024 * 1024
 
 ATT_CID = 0x0004
 HCI_ACL_INDICATOR = 0x02
@@ -29,6 +30,7 @@ ATT_OPCODES: dict[int, str] = {
 
 WRITE_OPCODES: set[int] = {0x12, 0x52}
 
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _FILE_HEADER_STRUCT = struct.Struct(">8sII")
 _RECORD_HEADER_STRUCT = struct.Struct(">IIIIQ")
 _ACL_HEADER_STRUCT = struct.Struct("<HH")
@@ -46,6 +48,15 @@ class AttPacket:
     opcode_name: str
     handle: int
     payload: bytes
+
+
+def _btsnoop_timestamp(ts_us: int) -> datetime:
+    """Convert a BTSnoop microsecond timestamp safely across Windows and Linux."""
+    delta_us = ts_us - BTSNOOP_EPOCH_DELTA_US
+    try:
+        return _UNIX_EPOCH + timedelta(microseconds=delta_us)
+    except OverflowError:
+        return datetime.max.replace(tzinfo=UTC) if delta_us > 0 else _UNIX_EPOCH
 
 
 def parse_btsnoop_bytes(
@@ -120,8 +131,7 @@ def parse_btsnoop_bytes(
         handle = int.from_bytes(att_pdu[1:3], "little")
         payload = bytes(att_pdu[3:])
         direction: Literal["TX", "RX"] = "TX" if (flags & 0x01) == 0 else "RX"
-        unix_seconds = (ts_us - BTSNOOP_EPOCH_DELTA_US) / 1_000_000
-        timestamp = datetime.fromtimestamp(unix_seconds, tz=UTC)
+        timestamp = _btsnoop_timestamp(ts_us)
 
         packets.append(
             AttPacket(
@@ -152,17 +162,33 @@ def _select_btsnoop_member(names: list[str]) -> str | None:
 def parse_btsnoop_file(
     path: Path,
     opcodes: set[int] | None = None,
+    *,
+    max_bytes: int = DEFAULT_MAX_ZIP_BYTES,
 ) -> list[AttPacket]:
     """Parse ATT packets from a raw btsnoop log or an Android bugreport .zip."""
     if not path.is_file():
         raise FileNotFoundError(f"Capture file not found: {path}")
 
-    if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path, "r") as zf:
-            member = _select_btsnoop_member(zf.namelist())
-            if member is None:
-                raise ValueError(f"No *btsnoop*.log file found in zip archive: {path}")
-            raw_bytes = zf.read(member)
+    if path.suffix.lower() == ".zip" or zipfile.is_zipfile(path):
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                member = _select_btsnoop_member(zf.namelist())
+                if member is None:
+                    raise ValueError(f"No *btsnoop*.log file found in zip archive: {path}")
+                info = zf.getinfo(member)
+                if info.file_size > max_bytes:
+                    raise ValueError(
+                        f"BTSnoop member '{member}' exceeds max size "
+                        f"({info.file_size} > {max_bytes})"
+                    )
+                with zf.open(member, "r") as stream:
+                    raw_bytes = stream.read(max_bytes + 1)
+                if len(raw_bytes) > max_bytes:
+                    raise ValueError(
+                        f"BTSnoop member '{member}' exceeds max size (> {max_bytes} bytes)"
+                    )
+        except zipfile.BadZipFile as exc:
+            raise ValueError(f"Corrupt zip archive: {path}") from exc
         return parse_btsnoop_bytes(raw_bytes, opcodes=opcodes)
 
     return parse_btsnoop_bytes(path.read_bytes(), opcodes=opcodes)

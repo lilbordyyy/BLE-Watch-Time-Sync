@@ -134,4 +134,39 @@ class SmFitDom3DriverTest {
         assertTrue(parsedAck != null && !parsedAck.isNack && parsedAck.isReply)
         assertEquals(0x00010203, SmFitDom3Driver.extractSessionId(parsedAck, fallbackId = 99))
     }
+
+    @Test
+    fun parsesHeaderOnlyAckNackAndRejectsTruncatedFrames() {
+        val headerOnlyAck = byteArrayOf(0xAB.toByte(), 0x11, 0x00, 0x00, 0x00, 0x00)
+        val parsedAck = SmFitDom3Driver.parseNotificationFrame(headerOnlyAck)
+        assertTrue(parsedAck != null && parsedAck.isReply && !parsedAck.isNack)
+        assertEquals(-1, parsedAck!!.cmd)
+        assertEquals(-1, parsedAck.key)
+        assertEquals(0, parsedAck.payload.size)
+        assertTrue(parsedAck.matchesReply(SmFitDom3Driver.CMD_SET_INT, SmFitDom3Driver.KEY_TIME_INT))
+
+        val headerOnlyNack = byteArrayOf(0xAB.toByte(), 0x31, 0x00, 0x00, 0x00, 0x00)
+        val parsedNack = SmFitDom3Driver.parseNotificationFrame(headerOnlyNack)
+        assertTrue(parsedNack != null && parsedNack.isReply && parsedNack.isNack)
+
+        // bodyLen = 7 claims 13 total bytes, only 9 present -> truncated -> null
+        val truncated = byteArrayOf(0xAB.toByte(), 0x11, 0x00, 0x07, 0x00, 0x00, 0x03, 0x01, 0x20)
+        assertEquals(null, SmFitDom3Driver.parseNotificationFrame(truncated))
+    }
+
+    @Test
+    fun matchesReplyIgnoresUnsolicitedNonReplyFrames() {
+        val unsolicited = byteArrayOf(0xAB.toByte(), 0x01, 0x00, 0x03, 0x00, 0x00, 0x02, 0x01, 0x00)
+        val parsed = SmFitDom3Driver.parseNotificationFrame(unsolicited)
+        assertTrue(parsed != null && !parsed.isReply)
+        assertTrue(!parsed!!.matchesReply(SmFitDom3Driver.CMD_SET_INT, SmFitDom3Driver.KEY_TIME_INT))
+    }
+
+    @Test
+    fun rejectsOutOfRangeYears() {
+        val tooEarly = ZonedDateTime.of(1999, 12, 31, 23, 59, 59, 0, ZoneOffset.UTC)
+        val tooLate = ZonedDateTime.of(2256, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)
+        assertTrue(runCatching { driver.encodeTimePayload(tooEarly) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { driver.encodeTimePayload(tooLate) }.exceptionOrNull() is IllegalArgumentException)
+    }
 }

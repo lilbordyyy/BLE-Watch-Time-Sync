@@ -48,4 +48,10 @@ class KospetT2DriverTest {
         val batteryService = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
         assertEquals(0, driver.matchScore("Random Battery Device", listOf(batteryService)))
     }
+
+    @Test
+    fun unrelatedUuidContaining5536DoesNotMatch() {
+        val unrelated = UUID.fromString("12345678-5536-4000-8000-000000000000")
+        assertEquals(0, driver.matchScore("Random Sensor", listOf(unrelated)))
+    }
 }

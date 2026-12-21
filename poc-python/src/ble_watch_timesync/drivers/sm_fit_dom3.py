@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import secrets
 import struct
+import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from bleak import BleakClient
@@ -12,6 +16,9 @@ from ble_watch_timesync.driver import WatchDriver, require_aware_datetime
 
 _MAGIC = 0xAB
 _HEADER_VERSION = 0x01
+_HEADER_FLAG_REPLY = 0x10
+_HEADER_FLAG_NACK = 0x20
+
 _CMD_SET = 0x02
 _KEY_TIME = 0x01
 _KEY_TIME_ZONE = 0x02
@@ -41,6 +48,71 @@ def _build_frame(cmd: int, key: int, flag: int, data: bytes) -> bytes:
     crc = crc16_arc(body)
     header = struct.pack(">BBHH", _MAGIC, _HEADER_VERSION, len(body), crc)
     return header + body
+
+
+@dataclass(frozen=True)
+class SmaFrame:
+    """Parsed SMA BLE v3 notification frame."""
+
+    header_flags: int
+    cmd: int
+    key: int
+    flag: int
+    payload: bytes
+    is_nack: bool
+    is_reply: bool
+
+    def matches_reply(self, expected_cmd: int, expected_key: int) -> bool:
+        """Return True if this frame is a reply matching (expected_cmd, expected_key)."""
+        return self.is_reply and (
+            (self.cmd == -1 and self.key == -1)
+            or (self.cmd == expected_cmd and self.key == expected_key)
+        )
+
+
+def parse_notification_frame(data: bytes) -> SmaFrame | None:
+    """Parse a 6-byte header-only ACK/NACK or full SMA BLE v3 notification frame."""
+    if len(data) < 6 or data[0] != _MAGIC:
+        return None
+    header_flags = data[1]
+    is_reply = (header_flags & _HEADER_FLAG_REPLY) != 0
+    is_nack = (header_flags & _HEADER_FLAG_NACK) != 0
+    body_len = struct.unpack_from(">H", data, 2)[0]
+
+    if body_len == 0:
+        return SmaFrame(
+            header_flags=header_flags,
+            cmd=-1,
+            key=-1,
+            flag=-1,
+            payload=b"",
+            is_nack=is_nack,
+            is_reply=is_reply,
+        )
+
+    if len(data) < 9 or len(data) < 6 + body_len:
+        return None
+
+    cmd, key, flag = data[6], data[7], data[8]
+    data_len = max(0, body_len - 3)
+    payload = bytes(data[9 : 9 + data_len])
+    return SmaFrame(
+        header_flags=header_flags,
+        cmd=cmd,
+        key=key,
+        flag=flag,
+        payload=payload,
+        is_nack=is_nack,
+        is_reply=is_reply,
+    )
+
+
+def extract_session_id(reply: SmaFrame | None, fallback_id: int) -> int:
+    """Extract 4-byte BE session mId from an IDENTITY reply, falling back to fallback_id."""
+    if reply is None or reply.is_nack or len(reply.payload) < 4:
+        return fallback_id
+    extracted = struct.unpack_from(">I", reply.payload, 0)[0]
+    return extracted if extracted != 0 else fallback_id
 
 
 class SmFitDom3Driver(WatchDriver):
@@ -100,20 +172,102 @@ class SmFitDom3Driver(WatchDriver):
         """Return the ordered two-packet sequence: [TIME_ZONE, TIME]."""
         return [self.encode_timezone_payload(dt), self.encode_time_payload(dt)]
 
-    async def sync(self, client: BleakClient, dt: datetime) -> bytes:
-        """Enable notifications on NUS TX, then write TIME_ZONE and TIME with response."""
-        tz_frame, time_frame = self.build_sync_packets(dt)
+    async def _write_and_await_reply(
+        self,
+        client: BleakClient,
+        queue: asyncio.Queue[bytes],
+        payload: bytes,
+        expected_cmd: int,
+        expected_key: int,
+        timeout: float,
+    ) -> SmaFrame | None:
+        while not queue.empty():
+            queue.get_nowait()
 
-        def _ignore_notify(_handle: object, _data: bytearray) -> None:
-            return None
+        await client.write_gatt_char(self.NUS_WRITE_CHAR_UUID, payload, response=True)
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                raw = await asyncio.wait_for(queue.get(), timeout=remaining)
+            except TimeoutError:
+                return None
+            frame = parse_notification_frame(raw)
+            if frame is not None and frame.matches_reply(expected_cmd, expected_key):
+                return frame
 
-        await client.start_notify(self.NUS_NOTIFY_CHAR_UUID, _ignore_notify)
+    async def sync(
+        self,
+        client: BleakClient,
+        dt: datetime | None = None,
+        *,
+        session_id: int | None = None,
+        timeout: float = 5.0,
+        identity_timeout: float = 20.0,
+    ) -> bytes:
+        """Enable notifications, complete SESSION/IDENTITY handshake, then sync TZ + TIME."""
+        queue: asyncio.Queue[bytes] = asyncio.Queue()
+
+        def _on_notify(_handle: object, data: bytearray) -> None:
+            queue.put_nowait(bytes(data))
+
+        await client.start_notify(self.NUS_NOTIFY_CHAR_UUID, _on_notify)
         try:
-            await client.write_gatt_char(self.NUS_WRITE_CHAR_UUID, tz_frame, response=True)
-            await client.write_gatt_char(self.NUS_WRITE_CHAR_UUID, time_frame, response=True)
+            active_session = session_id
+            if active_session is not None:
+                reply = await self._write_and_await_reply(
+                    client,
+                    queue,
+                    self.encode_session(active_session),
+                    _CMD_SESSION,
+                    _KEY_SESSION,
+                    timeout,
+                )
+                if reply is None or reply.is_nack:
+                    active_session = None
+
+            if active_session is None:
+                random_id = secrets.randbelow(0x7FFFFFFE) + 1
+                reply = await self._write_and_await_reply(
+                    client,
+                    queue,
+                    self.encode_identity(random_id),
+                    _CMD_SESSION,
+                    _KEY_IDENTITY,
+                    identity_timeout,
+                )
+                if reply is None:
+                    raise RuntimeError(
+                        "IDENTITY handshake timed out (confirm on watch if prompted)"
+                    )
+                if reply.is_nack:
+                    raise RuntimeError("IDENTITY handshake rejected (NACK)")
+                extract_session_id(reply, fallback_id=random_id)
+
+            synced_dt = datetime.now().astimezone() if dt is None else dt
+            tz_frame, time_frame = self.build_sync_packets(synced_dt)
+
+            tz_reply = await self._write_and_await_reply(
+                client, queue, tz_frame, _CMD_SET, _KEY_TIME_ZONE, timeout
+            )
+            if tz_reply is None:
+                raise RuntimeError("Watch did not acknowledge TIME_ZONE command")
+            if tz_reply.is_nack:
+                raise RuntimeError("Watch rejected TIME_ZONE command (NACK)")
+
+            time_reply = await self._write_and_await_reply(
+                client, queue, time_frame, _CMD_SET, _KEY_TIME, timeout
+            )
+            if time_reply is None:
+                raise RuntimeError("Watch did not acknowledge TIME command")
+            if time_reply.is_nack:
+                raise RuntimeError("Watch rejected TIME command (NACK)")
+
+            return time_frame
         finally:
             try:
                 await client.stop_notify(self.NUS_NOTIFY_CHAR_UUID)
             except Exception:
                 pass
-        return time_frame

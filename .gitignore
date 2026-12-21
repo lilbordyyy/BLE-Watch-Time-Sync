@@ -1,6 +1,8 @@
 # BLE captures (keep folder via .gitkeep)
 captures/*
 !captures/.gitkeep
+**/captures/*
+!**/captures/.gitkeep
 
 # Logs and packet captures
 *.log
