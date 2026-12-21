@@ -1,19 +1,27 @@
 # ble-watch-timesync
 
-Offline Bluetooth Low Energy (BLE) time sync for the Kospet Tank T2 and Swiss Military DOM 3.
+Offline Bluetooth Low Energy (BLE) time sync for smartwatches. No vendor cloud, no accounts, and no phone telemetry.
 
-No vendor cloud, no accounts, and no phone telemetry.
+## Supported Watches (`v1.0.0`)
 
-## v1.0.0 Scope
+| Watch / Protocol | Driver ID | Confidence | Notes |
+| --- | --- | --- | --- |
+| **Kospet Tank T2** | `kospet_tank_t2` | `verified` | 8-byte `0xA3` command over `0x55FF`/`0x33F1` (notify `0x33F2`) |
+| **Swiss Military DOM 3** (SM Fit Pro / SMA BLE v3) | `sm_fit_dom3` | `verified` | `IDENTITY`/`SESSION` handshake + CRC-16/ARC `TIME_ZONE` & `TIME` over NUS |
+| **Standard BLE CTS (`0x1805`)** | `cts` | `public spec` | 10-byte Bluetooth SIG Current Time Service (`0x2A2B`) |
 
-Time sync only. Out of scope for v1.0.0:
+See `docs/protocols/` for clean-room protocol tables.
 
-- Health or fitness tracking
-- Notifications or call alerts
-- Watch faces or firmware updates
-- `INTERNET` permission on Android
+## Android App (`Watch TimeSync`)
 
-## Python PoC Setup
+Install the latest APK from [GitHub Releases](https://github.com/lilbordyyy/ble-watch-timesync/releases) (or download `watch-timesync-debug-apk` from GitHub Actions runs).
+
+- **Offline only:** Requests Bluetooth permissions only. Zero `android.permission.INTERNET` permission (enforced against both source and merged manifests in CI).
+- **Built-in GATT Inspector:** Inspect any BLE device's services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
+- **Safety guard:** Blocks live writes for drivers marked `pending`.
+- **v1.0.0 scope:** Time sync only (no health tracking, notifications, watch faces, or firmware updates).
+
+## Python CLI PoC
 
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
@@ -21,8 +29,6 @@ Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 cd poc-python
 uv sync --dev
 ```
-
-## Usage
 
 ```bash
 # Scan nearby BLE devices
@@ -34,22 +40,11 @@ uv run watch-timesync inspect --address XX:XX:XX:XX:XX:XX --json-out captures/ga
 # Parse ATT writes/notifications from an Android btsnoop log or bugreport .zip
 uv run watch-timesync parse-snoop captures/btsnoop_hci.log --writes-only --handle 0x001a
 
-# Dry-run time payload encoding (no Bluetooth hardware needed)
+# Dry-run payload encoding (no Bluetooth hardware needed)
 uv run watch-timesync sync --driver cts --address 00:00:00:00:00:00 --dry-run
-
-# Sync current local time to a device supporting Standard BLE CTS
-uv run watch-timesync sync --driver cts --address XX:XX:XX:XX:XX:XX
+uv run watch-timesync sync --driver kospet_tank_t2 --address 00:00:00:00:00:00 --dry-run
+uv run watch-timesync sync --driver sm_fit_dom3 --address 00:00:00:00:00:00 --dry-run
 ```
-
-## Android App (`Watch TimeSync`)
-
-The offline Kotlin/Jetpack Compose app lives in `android/` (see [docs/ANDROID_SPEC.md](docs/ANDROID_SPEC.md)).
-
-- Requests Bluetooth permissions only — **no `INTERNET` permission** (enforced in CI).
-- Enables CCCD (`0x2902`) notifications when required by a driver before sending time writes.
-- Blocks live time-sync writes for `pending` drivers; supports `verified`, `public spec`, and `inferred` (APK-extracted) drivers (`kospet_tank_t2`, `sm_fit_dom3` for SM Fit Pro, and `cts`).
-- Includes an in-app GATT Inspector with a **Copy Report** button (MAC address redacted by default).
-- Download the latest debug APK from the `watch-timesync-debug-apk` artifact on GitHub Actions runs.
 
 ## Checks
 
@@ -59,15 +54,14 @@ uv run ruff check .
 uv run pytest
 ```
 
-## Roadmap
+Android unit tests, manifest `INTERNET` checks, and APK builds run automatically in `.github/workflows/ci.yml`.
 
-1. **M1 — Scaffold + CTS:** Repo layout, Python PoC CLI, driver interface, Standard BLE CTS driver, tests, and CI.
-2. **M2 — Protocol Discovery:** Capture and document verified BLE time-sync payloads for Tank T2 and DOM 3.
-3. **M3 — Watch Drivers:** Implement and test proprietary Python drivers from verified captures.
-4. **M4 — Android Spec:** Finalize Kotlin/BLE architecture, permissions, and UI scope.
-5. **M5 — Android App:** Offline Android app built via GitHub Actions (no `INTERNET` permission).
-6. **M6 — Release:** Privacy audit, hardware verification, docs polish, and `v1.0.0` tag.
+## Contributing
+
+Contributions for new watches are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+Built and tested with help from Google Antigravity.

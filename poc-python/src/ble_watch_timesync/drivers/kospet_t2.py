@@ -14,10 +14,11 @@ _CMD_SET_TIME = 0xA3
 
 
 class KospetT2Driver(WatchDriver):
-    """Driver for Kospet Tank T2 (confidence: inferred, pending live confirmation)."""
+    """Driver for Kospet Tank T2 (confidence: verified on physical hardware 2026-12-21)."""
 
     id = "kospet_tank_t2"
     display_name = "Kospet Tank T2"
+    confidence = "verified"
     ADVERTISED_SERVICE_UUID = "00005536-0000-1000-8000-00805f9b34fb"
     TIME_SERVICE_UUID = "000055ff-0000-1000-8000-00805f9b34fb"
     TIME_WRITE_CHAR_UUID = "000033f1-0000-1000-8000-00805f9b34fb"

@@ -13,7 +13,7 @@ import java.util.UUID
 class SmFitDom3Driver : WatchDriver {
     override val id: String = "sm_fit_dom3"
     override val displayName: String = "Swiss Military DOM 3 (SM Fit Pro)"
-    override val confidence: DriverConfidence = DriverConfidence.INFERRED
+    override val confidence: DriverConfidence = DriverConfidence.VERIFIED
     override val serviceUuids: List<UUID> = emptyList()
     override val notifyTargets: List<GattNotifyTarget> = listOf(
         GattNotifyTarget(serviceUuid = NUS_SERVICE_UUID, characteristicUuid = NUS_NOTIFY_CHAR_UUID),

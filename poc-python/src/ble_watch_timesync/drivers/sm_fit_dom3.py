@@ -44,10 +44,11 @@ def _build_frame(cmd: int, key: int, flag: int, data: bytes) -> bytes:
 
 
 class SmFitDom3Driver(WatchDriver):
-    """Driver for Swiss Military DOM 3 using SM Fit Pro (SMA BLE v3) framing."""
+    """Driver for Swiss Military DOM 3 (SMA BLE v3; confidence: verified 2026-12-21)."""
 
     id = "sm_fit_dom3"
     display_name = "Swiss Military DOM 3 (SM Fit Pro)"
+    confidence = "verified"
     NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
     NUS_WRITE_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
     NUS_NOTIFY_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"

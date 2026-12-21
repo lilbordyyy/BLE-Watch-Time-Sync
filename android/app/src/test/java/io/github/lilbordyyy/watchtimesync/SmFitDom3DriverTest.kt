@@ -79,7 +79,7 @@ class SmFitDom3DriverTest {
 
     @Test
     fun metadataScanMatchingAndLegacyAlias() {
-        assertEquals(DriverConfidence.INFERRED, driver.confidence)
+        assertEquals(DriverConfidence.VERIFIED, driver.confidence)
         assertTrue(driver.canWriteSafely())
         assertEquals(
             UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e"),
