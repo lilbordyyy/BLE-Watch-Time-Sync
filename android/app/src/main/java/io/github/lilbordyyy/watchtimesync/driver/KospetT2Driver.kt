@@ -6,13 +6,12 @@ import java.util.UUID
 
 /**
  * Clean-room Kospet Tank T2 time-sync driver (8-byte 0xA3 command, no checksum).
- * Extracted from companion app protocol spec; confidence remains INFERRED until
- * confirmed on physical hardware.
+ * Verified on physical hardware (2026-12-21).
  */
 class KospetT2Driver : WatchDriver {
     override val id: String = "kospet_tank_t2"
     override val displayName: String = "Kospet Tank T2"
-    override val confidence: DriverConfidence = DriverConfidence.INFERRED
+    override val confidence: DriverConfidence = DriverConfidence.VERIFIED
     override val serviceUuids: List<UUID> = listOf(ADVERTISED_SERVICE_UUID)
     override val notifyTargets: List<GattNotifyTarget> = listOf(
         GattNotifyTarget(serviceUuid = TIME_SERVICE_UUID, characteristicUuid = TIME_NOTIFY_CHAR_UUID),

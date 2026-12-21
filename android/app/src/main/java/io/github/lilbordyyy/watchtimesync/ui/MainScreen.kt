@@ -129,7 +129,23 @@ fun MainScreen(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(text = watch.name, style = MaterialTheme.typography.titleSmall)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = watch.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { onRemoveWatch(watch) }) {
+                                    Text(
+                                        text = "Remove",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                             Text(
                                 text = if (driver != null) {
                                     "${driver.displayName} [${driver.confidence.badgeText}]"
@@ -145,21 +161,29 @@ fun MainScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Button(
                                     onClick = { onSyncWatch(watch) },
                                     enabled = hasPermissions && canSync,
                                 ) {
-                                    Text(if (canSync) "Sync Time" else "Protocol pending")
+                                    Text(
+                                        text = if (canSync) "Sync Time" else "Protocol pending",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                                 OutlinedButton(
                                     onClick = { onInspectWatch(watch) },
                                     enabled = hasPermissions,
                                 ) {
-                                    Text("Inspect")
-                                }
-                                TextButton(onClick = { onRemoveWatch(watch) }) {
-                                    Text("Remove")
+                                    Text(
+                                        text = "Inspect",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                             }
                         }

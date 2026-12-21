@@ -30,7 +30,7 @@ class KospetT2DriverTest {
 
     @Test
     fun driverMetadataAndNotifyTargetMatchSpec() {
-        assertEquals(DriverConfidence.INFERRED, driver.confidence)
+        assertEquals(DriverConfidence.VERIFIED, driver.confidence)
         assertTrue(driver.canWriteSafely())
         assertEquals(1, driver.notifyTargets.size)
         assertEquals(

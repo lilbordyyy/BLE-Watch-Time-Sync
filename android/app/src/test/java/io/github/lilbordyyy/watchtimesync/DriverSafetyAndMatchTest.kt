@@ -53,11 +53,11 @@ class DriverSafetyAndMatchTest {
         assertTrue(cts.canWriteSafely())
         assertEquals(1, cts.buildSyncCommands(now).size)
 
-        assertEquals(DriverConfidence.INFERRED, kospet.confidence)
+        assertEquals(DriverConfidence.VERIFIED, kospet.confidence)
         assertTrue(kospet.canWriteSafely())
         assertEquals(1, kospet.buildSyncCommands(now).size)
 
-        assertEquals(DriverConfidence.INFERRED, dom3.confidence)
+        assertEquals(DriverConfidence.VERIFIED, dom3.confidence)
         assertTrue(dom3.canWriteSafely())
         assertEquals(2, dom3.buildSyncCommands(now).size)
     }

@@ -2,11 +2,11 @@
 
 ## Status
 
-`APK-EXTRACTED` (pending live watch confirmation)
+`VERIFIED` (confirmed on physical Swiss Military DOM 3 hardware, `2026-12-21`)
 
 ## Confidence
 
-`inferred` (extracted from **SM Fit Pro** `com.smart.sm_fit_pro` `v2.1.0.2`, `versionCode=7956`, SMA BLE v3 protocol; pending live watch confirmation)
+`verified` (protocol spec extracted from **SM Fit Pro** `com.smart.sm_fit_pro` `v2.1.0.2`, `versionCode=7956`, SMA BLE v3 protocol; live clock sync verified on physical watch `2026-12-21`)
 
 ## Device Name / Chipset
 
@@ -88,4 +88,4 @@ Known check vector: `CRC-16/ARC("123456789") = 0xBB3D`.
 
 ## Reference Capture
 
-- Live watch confirmation: Pending
+- Live watch confirmation: Verified on physical Swiss Military DOM 3 (`2026-12-21`)

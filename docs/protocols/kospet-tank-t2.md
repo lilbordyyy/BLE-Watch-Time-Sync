@@ -2,11 +2,11 @@
 
 ## Status
 
-`APK-EXTRACTED` (pending live watch confirmation)
+`VERIFIED` (confirmed on physical Kospet Tank T2 hardware, `2026-12-21`)
 
 ## Confidence
 
-`inferred` (extracted from `com.yc.kospetfit` `v1.0.29`, `versionCode=176`; pending live watch confirmation)
+`verified` (protocol spec extracted from `com.yc.kospetfit` `v1.0.29`, `versionCode=176`; live clock sync verified on physical watch `2026-12-21`)
 
 ## Device Name / Chipset
 
@@ -83,4 +83,4 @@ None.
 
 - Timestamp: `2026-12-21T21:30:45+06:00`
 - Hex Payload: `A307EA0C15151E2D`
-- Live watch confirmation: Pending
+- Live watch confirmation: Verified on physical Kospet Tank T2 (`2026-12-21`)

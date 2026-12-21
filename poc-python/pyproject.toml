@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ble-watch-timesync"
-version = "0.1.0"
+version = "1.0.0"
 description = "Offline BLE time sync PoC for Kospet Tank T2 and Swiss Military DOM 3"
 requires-python = ">=3.12"
 dependencies = [
