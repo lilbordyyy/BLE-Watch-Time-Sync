@@ -47,4 +47,13 @@ class DriverSafetyAndMatchTest {
         assertEquals("cts", DriverRegistry.bestMatch("Generic Watch", listOf(StandardCtsDriver.SERVICE_UUID))?.id)
         assertEquals(null, DriverRegistry.bestMatch("Unknown Device", emptyList()))
     }
+
+    @Test
+    fun genericNordicUartAndBatteryDoNotFalseMatchPendingDrivers() {
+        val nordicUart = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+        val batteryService = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
+
+        assertEquals(0, FitCloudDom3Driver().matchScore("Random UART Sensor", listOf(nordicUart)))
+        assertEquals(0, KospetT2Driver().matchScore("Random Battery Device", listOf(batteryService)))
+    }
 }
