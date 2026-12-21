@@ -1,8 +1,10 @@
 # ble-watch-timesync
 
+[![CI](https://github.com/lilbordyyy/ble-watch-timesync/actions/workflows/ci.yml/badge.svg)](https://github.com/lilbordyyy/ble-watch-timesync/actions/workflows/ci.yml)
+
 Offline Bluetooth Low Energy (BLE) time sync for smartwatches. No vendor cloud, no accounts, and no phone telemetry.
 
-## Supported Watches (`v1.0.0`)
+## Supported Watches (`v1.0.1`)
 
 | Watch / Protocol | Driver ID | Confidence | Notes |
 | --- | --- | --- | --- |
@@ -19,7 +21,7 @@ Install the latest APK from [GitHub Releases](https://github.com/lilbordyyy/ble-
 - **Offline only:** Requests Bluetooth permissions only. Zero `android.permission.INTERNET` permission (enforced against both source and merged manifests in CI).
 - **Built-in GATT Inspector:** Inspect any BLE device's services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
 - **Safety guard:** Blocks live writes for drivers marked `pending`.
-- **v1.0.0 scope:** Time sync only (no health tracking, notifications, watch faces, or firmware updates).
+- **Scope:** Time sync only (no health tracking, notifications, watch faces, or firmware updates).
 
 ## Python CLI PoC
 
@@ -60,8 +62,8 @@ Android unit tests, manifest `INTERNET` checks, and APK builds run automatically
 
 Contributions for new watches are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+Built and tested with help from Google Antigravity.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
-
-Built and tested with help from Google Antigravity.
