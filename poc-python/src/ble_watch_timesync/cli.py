@@ -4,13 +4,30 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from collections.abc import Sequence
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 from bleak import BleakClient, BleakError, BleakScanner
 
 from ble_watch_timesync.drivers import get_driver, list_drivers, match_drivers
+from ble_watch_timesync.snoop import WRITE_OPCODES, parse_btsnoop_file
+
+
+def _parse_hex_handle(value: str) -> int:
+    """Parse a hex ATT handle like '0x001a' or '1a'."""
+    text = value.strip()
+    if text.lower().startswith("0x"):
+        text = text[2:]
+    if not text:
+        raise ValueError(f"Invalid handle: {value!r}")
+    handle = int(text, 16)
+    if not (0 <= handle <= 0xFFFF):
+        raise ValueError(f"Handle out of uint16 range: {value!r}")
+    return handle
 
 
 async def _cmd_scan(timeout: float) -> int:
@@ -41,20 +58,115 @@ async def _cmd_scan(timeout: float) -> int:
     return 0
 
 
-async def _cmd_inspect(address: str, timeout: float) -> int:
+async def _cmd_inspect(
+    address: str,
+    timeout: float,
+    json_out: Path | None,
+    include_address: bool,
+) -> int:
+    services_export: list[dict[str, Any]] = []
     try:
         async with BleakClient(address, timeout=timeout) as client:
             print(f"Connected to {address}")
             for service in client.services:
                 print(f"Service {service.uuid} ({service.description})")
+                chars_export: list[dict[str, Any]] = []
                 for char in service.characteristics:
-                    props = ", ".join(char.properties)
-                    print(f"  Char {char.uuid} [{props}] ({char.description})")
+                    props = list(char.properties)
+                    props_str = ", ".join(props)
+                    handle_hex = f"0x{char.handle:04x}"
+                    print(
+                        f"  Char {char.uuid} handle={handle_hex} "
+                        f"[{props_str}] ({char.description})"
+                    )
+                    descs_export: list[dict[str, str]] = []
                     for desc in char.descriptors:
                         print(f"    Desc {desc.uuid} ({desc.description})")
+                        descs_export.append(
+                            {
+                                "uuid": desc.uuid,
+                                "description": desc.description,
+                            }
+                        )
+                    chars_export.append(
+                        {
+                            "uuid": char.uuid,
+                            "handle": handle_hex,
+                            "properties": props,
+                            "description": char.description,
+                            "descriptors": descs_export,
+                        }
+                    )
+                services_export.append(
+                    {
+                        "uuid": service.uuid,
+                        "description": service.description,
+                        "characteristics": chars_export,
+                    }
+                )
     except (TimeoutError, BleakError, OSError) as exc:
         print(f"BLE inspect failed for {address}: {exc}", file=sys.stderr)
         return 1
+
+    if json_out is not None:
+        snapshot = {
+            "address": address if include_address else "REDACTED",
+            "services": services_export,
+        }
+        try:
+            json_out.parent.mkdir(parents=True, exist_ok=True)
+            json_out.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"Failed to write JSON export to {json_out}: {exc}", file=sys.stderr)
+            return 1
+        print(f"Exported GATT snapshot to {json_out}")
+    return 0
+
+
+def _cmd_parse_snoop(
+    path: Path,
+    writes_only: bool,
+    handle_str: str | None,
+    limit: int,
+) -> int:
+    target_handle: int | None = None
+    if handle_str is not None:
+        try:
+            target_handle = _parse_hex_handle(handle_str)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+
+    opcodes = WRITE_OPCODES if writes_only else None
+    try:
+        packets = parse_btsnoop_file(path, opcodes=opcodes)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"Failed to parse BTSnoop file: {exc}", file=sys.stderr)
+        return 1
+
+    if target_handle is not None:
+        packets = [pkt for pkt in packets if pkt.handle == target_handle]
+
+    if limit > 0:
+        packets = packets[:limit]
+
+    if not packets:
+        print("No matching ATT packets found.")
+        return 0
+
+    header = (
+        f"{'UTC Timestamp':<27} | {'Dir':<3} | {'Opcode':<9} | "
+        f"{'Handle':<6} | {'Len':>3} | Hex Payload"
+    )
+    print(header)
+    print("-" * len(header))
+    for pkt in packets:
+        ts_str = pkt.timestamp.isoformat(timespec="milliseconds")
+        handle_hex = f"0x{pkt.handle:04x}"
+        print(
+            f"{ts_str:<27} | {pkt.direction:<3} | {pkt.opcode_name:<9} | "
+            f"{handle_hex:<6} | {len(pkt.payload):>3} | {pkt.payload.hex()}"
+        )
     return 0
 
 
@@ -104,6 +216,39 @@ def _build_parser() -> argparse.ArgumentParser:
     inspect_parser.add_argument(
         "--timeout", type=float, default=10.0, help="Connection timeout in seconds."
     )
+    inspect_parser.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        help="Write a JSON snapshot of discovered GATT services and handles.",
+    )
+    inspect_parser.add_argument(
+        "--include-address",
+        action="store_true",
+        help="Include the raw device address in --json-out instead of REDACTED.",
+    )
+
+    snoop_parser = subparsers.add_parser(
+        "parse-snoop",
+        help="Parse ATT writes/notifications from a btsnoop_hci.log or bugreport .zip.",
+    )
+    snoop_parser.add_argument("path", type=Path, help="Path to btsnoop .log or bugreport .zip.")
+    snoop_parser.add_argument(
+        "--writes-only",
+        action="store_true",
+        help="Show only ATT Write Request (0x12) and Write Command (0x52) packets.",
+    )
+    snoop_parser.add_argument(
+        "--handle",
+        default=None,
+        help="Filter by hex ATT handle (e.g. 0x001a or 1a).",
+    )
+    snoop_parser.add_argument(
+        "--limit",
+        type=int,
+        default=100,
+        help="Maximum number of rows to print (default: 100).",
+    )
 
     driver_ids = [drv.id for drv in list_drivers()]
     sync_parser = subparsers.add_parser("sync", help="Sync current local time to a watch.")
@@ -130,7 +275,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "scan":
         return asyncio.run(_cmd_scan(timeout=args.timeout))
     if args.command == "inspect":
-        return asyncio.run(_cmd_inspect(address=args.address, timeout=args.timeout))
+        return asyncio.run(
+            _cmd_inspect(
+                address=args.address,
+                timeout=args.timeout,
+                json_out=args.json_out,
+                include_address=args.include_address,
+            )
+        )
+    if args.command == "parse-snoop":
+        return _cmd_parse_snoop(
+            path=args.path,
+            writes_only=args.writes_only,
+            handle_str=args.handle,
+            limit=args.limit,
+        )
     if args.command == "sync":
         return asyncio.run(
             _cmd_sync(
