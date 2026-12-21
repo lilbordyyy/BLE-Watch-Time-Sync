@@ -16,24 +16,30 @@ import android.content.Context
 import android.os.Build
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.driver.GattWriteCommand
+import io.github.lilbordyyy.watchtimesync.driver.SmFitDom3Driver
 import io.github.lilbordyyy.watchtimesync.driver.WatchDriver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZonedDateTime
 import java.util.UUID
+import kotlin.random.Random
 
 /**
  * Thin Android BluetoothGatt wrapper with CCCD notification setup, FIFO write
- * pacing, and a safety guard blocking PENDING drivers.
+ * pacing, DOM 3 (SMA BLE v3) IDENTITY/SESSION handshake + ACK waits, and a
+ * safety guard blocking PENDING drivers.
  */
 @SuppressLint("MissingPermission")
 class BleManager(private val context: Context) {
     private val bluetoothAdapter: BluetoothAdapter?
         get() = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
+    private val sessionPrefs = context.getSharedPreferences(SESSION_PREFS_NAME, Context.MODE_PRIVATE)
     private val commandQueue = BleCommandQueue(pacingDelayMs = 60L, commandTimeoutMs = 5_000L)
 
     fun isBluetoothReady(): Boolean = bluetoothAdapter?.isEnabled == true
@@ -123,16 +129,14 @@ class BleManager(private val context: Context) {
                 "Refusing live write: ${driver.displayName} is '${driver.confidence.label}'",
             )
         }
+        if (driver is SmFitDom3Driver) {
+            syncSmFitDom3(address, driver, now)
+            return@withContext
+        }
         val commands = driver.buildSyncCommands(now)
         withConnectedGatt(address) { session ->
             val services = session.discoverServices()
-            for (target in driver.notifyTargets) {
-                val notifyChar = services
-                    .firstOrNull { it.uuid == target.serviceUuid }
-                    ?.getCharacteristic(target.characteristicUuid)
-                    ?: continue
-                session.enableNotifications(notifyChar)
-            }
+            enableDriverNotifications(session, services, driver)
             commandQueue.runAll(commands) { cmd ->
                 val char = findCharacteristic(services, cmd)
                     ?: throw IllegalStateException(
@@ -143,8 +147,94 @@ class BleManager(private val context: Context) {
         }
     }
 
+    private suspend fun syncSmFitDom3(
+        address: String,
+        driver: SmFitDom3Driver,
+        now: ZonedDateTime,
+    ) {
+        val commands = driver.buildSyncCommands(now)
+        withConnectedGatt(address, requestMtuOnConnect = false) { session ->
+            val services = session.discoverServices()
+            enableDriverNotifications(session, services, driver)
+            session.requestMtuAwait(247, timeoutMs = 3_000L)
+
+            val sessionKey = address.uppercase()
+            var cachedSessionId = if (sessionPrefs.contains(sessionKey)) {
+                sessionPrefs.getInt(sessionKey, 0).takeIf { it != 0 }
+            } else {
+                null
+            }
+
+            if (cachedSessionId != null) {
+                val reply = runCatching {
+                    writeAndAwaitReply(session, services, driver.buildSessionCommand(cachedSessionId), 5_000L)
+                }.getOrNull()
+                if (reply == null || reply.isNack) {
+                    sessionPrefs.edit().remove(sessionKey).apply()
+                    cachedSessionId = null
+                }
+            }
+
+            if (cachedSessionId == null) {
+                val randomId = Random.nextInt(1, Int.MAX_VALUE)
+                val reply = writeAndAwaitReply(
+                    session,
+                    services,
+                    driver.buildIdentityCommand(randomId),
+                    timeoutMs = 20_000L,
+                )
+                if (reply == null) {
+                    throw IllegalStateException("IDENTITY handshake timed out (confirm on watch if prompted)")
+                }
+                if (reply.isNack) {
+                    throw IllegalStateException("IDENTITY handshake rejected (NACK)")
+                }
+                val savedId = SmFitDom3Driver.extractSessionId(reply, fallbackId = randomId)
+                sessionPrefs.edit().putInt(sessionKey, savedId).apply()
+            }
+
+            for (cmd in commands) {
+                val reply = writeAndAwaitReply(session, services, cmd, timeoutMs = 5_000L)
+                if (reply?.isNack == true) {
+                    throw IllegalStateException("Watch rejected time command (NACK)")
+                }
+            }
+        }
+    }
+
+    private suspend fun writeAndAwaitReply(
+        session: GattSession,
+        services: List<android.bluetooth.BluetoothGattService>,
+        cmd: GattWriteCommand,
+        timeoutMs: Long,
+    ): SmFitDom3Driver.SmaFrame? {
+        session.drainNotifications()
+        val char = findCharacteristic(services, cmd)
+            ?: throw IllegalStateException(
+                "Characteristic ${cmd.characteristicUuid} not found in ${cmd.serviceUuid}",
+            )
+        session.writeCharacteristic(char, cmd.payload, cmd.withResponse)
+        val rawReply = session.awaitNotification(timeoutMs) ?: return null
+        return SmFitDom3Driver.parseNotificationFrame(rawReply)
+    }
+
+    private suspend fun enableDriverNotifications(
+        session: GattSession,
+        services: List<android.bluetooth.BluetoothGattService>,
+        driver: WatchDriver,
+    ) {
+        for (target in driver.notifyTargets) {
+            val notifyChar = services
+                .firstOrNull { it.uuid == target.serviceUuid }
+                ?.getCharacteristic(target.characteristicUuid)
+                ?: continue
+            session.enableNotifications(notifyChar)
+        }
+    }
+
     private suspend fun <T> withConnectedGatt(
         address: String,
+        requestMtuOnConnect: Boolean = true,
         block: suspend (GattSession) -> T,
     ): T {
         val adapter = bluetoothAdapter ?: throw IllegalStateException("Bluetooth adapter unavailable")
@@ -156,8 +246,10 @@ class BleManager(private val context: Context) {
 
         return try {
             withTimeout(12_000L) { session.connected.await() }
-            // Best-effort MTU bump; ignore failures on watches that prefer default MTU.
-            runCatching { gatt.requestMtu(247) }
+            if (requestMtuOnConnect) {
+                // Best-effort MTU bump; ignore failures on watches that prefer default MTU.
+                runCatching { gatt.requestMtu(247) }
+            }
             delay(150L)
             block(session)
         } finally {
@@ -188,10 +280,12 @@ class BleManager(private val context: Context) {
     private class GattSession {
         lateinit var gatt: BluetoothGatt
         val connected = CompletableDeferred<Unit>()
+        private val notifications = Channel<ByteArray>(capacity = Channel.UNLIMITED)
         private var servicesDeferred: CompletableDeferred<List<android.bluetooth.BluetoothGattService>>? = null
         private var readDeferred: CompletableDeferred<ByteArray?>? = null
         private var writeDeferred: CompletableDeferred<Int>? = null
         private var descriptorWriteDeferred: CompletableDeferred<Int>? = null
+        private var mtuDeferred: CompletableDeferred<Int>? = null
 
         fun attach(bluetoothGatt: BluetoothGatt) {
             gatt = bluetoothGatt
@@ -208,7 +302,13 @@ class BleManager(private val context: Context) {
                     readDeferred?.completeExceptionally(err)
                     writeDeferred?.completeExceptionally(err)
                     descriptorWriteDeferred?.completeExceptionally(err)
+                    mtuDeferred?.completeExceptionally(err)
+                    notifications.close(err)
                 }
+            }
+
+            override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                mtuDeferred?.complete(mtu)
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
@@ -219,6 +319,22 @@ class BleManager(private val context: Context) {
                         IllegalStateException("Service discovery failed (status=$status)"),
                     )
                 }
+            }
+
+            @Deprecated("Used on API < 33")
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+            ) {
+                characteristic.value?.let { notifications.trySend(it.copyOf()) }
+            }
+
+            override fun onCharacteristicChanged(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray,
+            ) {
+                notifications.trySend(value.copyOf())
             }
 
             @Deprecated("Used on API < 33")
@@ -262,6 +378,27 @@ class BleManager(private val context: Context) {
             ) {
                 descriptorWriteDeferred?.complete(status)
             }
+        }
+
+        fun drainNotifications() {
+            while (notifications.tryReceive().isSuccess) {
+                // Drop stale frames from prior operations.
+            }
+        }
+
+        suspend fun awaitNotification(timeoutMs: Long): ByteArray? {
+            return withTimeoutOrNull(timeoutMs) {
+                notifications.receive()
+            }
+        }
+
+        suspend fun requestMtuAwait(mtu: Int, timeoutMs: Long) {
+            val deferred = CompletableDeferred<Int>()
+            mtuDeferred = deferred
+            if (!runCatching { gatt.requestMtu(mtu) }.getOrDefault(false)) {
+                return
+            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
         }
 
         suspend fun discoverServices(): List<android.bluetooth.BluetoothGattService> {
@@ -338,6 +475,7 @@ class BleManager(private val context: Context) {
     }
 
     companion object {
+        private const val SESSION_PREFS_NAME = "sm_fit_sessions"
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 }

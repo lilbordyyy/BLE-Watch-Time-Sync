@@ -6,7 +6,7 @@ import java.util.UUID
 
 /**
  * Clean-room Swiss Military DOM 3 (SM Fit Pro / SMA BLE v3) time-sync driver.
- * Sends two framed packets over Nordic UART Service:
+ * Requires IDENTITY (first bind) or SESSION (cached mId) handshake before sending:
  * 1) TIME_ZONE (10 bytes)
  * 2) TIME (15 bytes)
  */
@@ -54,6 +54,24 @@ class SmFitDom3Driver : WatchDriver {
         return buildFrame(CMD_SET, KEY_TIME_ZONE, FLAG_UPDATE, byteArrayOf(quarterHours.toByte()))
     }
 
+    fun buildIdentityCommand(randomId: Int): GattWriteCommand {
+        return GattWriteCommand(
+            serviceUuid = NUS_SERVICE_UUID,
+            characteristicUuid = NUS_WRITE_CHAR_UUID,
+            payload = buildFrame(CMD_SESSION, KEY_IDENTITY, FLAG_CREATE, int32Be(randomId)),
+            withResponse = true,
+        )
+    }
+
+    fun buildSessionCommand(sessionId: Int): GattWriteCommand {
+        return GattWriteCommand(
+            serviceUuid = NUS_SERVICE_UUID,
+            characteristicUuid = NUS_WRITE_CHAR_UUID,
+            payload = buildFrame(CMD_SESSION, KEY_SESSION, FLAG_CREATE, int32Be(sessionId)),
+            withResponse = true,
+        )
+    }
+
     override fun buildSyncCommands(now: ZonedDateTime): List<GattWriteCommand> {
         val tzFrame = encodeTimeZonePayload(now)
         val timeFrame = encodeTimePayload(now)
@@ -73,6 +91,39 @@ class SmFitDom3Driver : WatchDriver {
         )
     }
 
+    data class SmaFrame(
+        val headerFlags: Int,
+        val cmd: Int,
+        val key: Int,
+        val flag: Int,
+        val payload: ByteArray,
+        val isNack: Boolean,
+        val isReply: Boolean,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is SmaFrame) return false
+            return headerFlags == other.headerFlags &&
+                cmd == other.cmd &&
+                key == other.key &&
+                flag == other.flag &&
+                payload.contentEquals(other.payload) &&
+                isNack == other.isNack &&
+                isReply == other.isReply
+        }
+
+        override fun hashCode(): Int {
+            var result = headerFlags
+            result = 31 * result + cmd
+            result = 31 * result + key
+            result = 31 * result + flag
+            result = 31 * result + payload.contentHashCode()
+            result = 31 * result + isNack.hashCode()
+            result = 31 * result + isReply.hashCode()
+            return result
+        }
+    }
+
     companion object {
         val NUS_SERVICE_UUID: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
         val NUS_WRITE_CHAR_UUID: UUID = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
@@ -80,10 +131,18 @@ class SmFitDom3Driver : WatchDriver {
 
         private const val MAGIC: Byte = 0xAB.toByte()
         private const val HEADER_VERSION: Byte = 0x01
+        private const val HEADER_FLAG_REPLY = 0x10
+        private const val HEADER_FLAG_NACK = 0x20
+
         private const val CMD_SET: Byte = 0x02
         private const val KEY_TIME: Byte = 0x01
         private const val KEY_TIME_ZONE: Byte = 0x02
         private const val FLAG_UPDATE: Byte = 0x00
+
+        private const val CMD_SESSION: Byte = 0x03
+        private const val KEY_IDENTITY: Byte = 0x01
+        private const val KEY_SESSION: Byte = 0x02
+        private const val FLAG_CREATE: Byte = 0x20
 
         /**
          * CRC-16/ARC (IBM): reflected polynomial 0xA001, init 0x0000, no final XOR.
@@ -102,6 +161,48 @@ class SmFitDom3Driver : WatchDriver {
             }
             return crc and 0xFFFF
         }
+
+        fun parseNotificationFrame(bytes: ByteArray): SmaFrame? {
+            if (bytes.size < 9 || bytes[0] != MAGIC) return null
+            val headerFlags = bytes[1].toInt() and 0xFF
+            val isReply = (headerFlags and HEADER_FLAG_REPLY) != 0
+            val isNack = (headerFlags and HEADER_FLAG_NACK) != 0
+            val cmd = bytes[6].toInt() and 0xFF
+            val key = bytes[7].toInt() and 0xFF
+            val flag = bytes[8].toInt() and 0xFF
+            val bodyLen = ((bytes[2].toInt() and 0xFF) shl 8) or (bytes[3].toInt() and 0xFF)
+            val dataLen = (bodyLen - 3).coerceAtLeast(0)
+            val end = (9 + dataLen).coerceAtMost(bytes.size)
+            val payload = bytes.copyOfRange(9, end)
+            return SmaFrame(
+                headerFlags = headerFlags,
+                cmd = cmd,
+                key = key,
+                flag = flag,
+                payload = payload,
+                isNack = isNack,
+                isReply = isReply,
+            )
+        }
+
+        fun extractSessionId(reply: SmaFrame?, fallbackId: Int): Int {
+            if (reply == null || reply.isNack || reply.payload.size < 4) {
+                return fallbackId
+            }
+            val p = reply.payload
+            val extracted = ((p[0].toInt() and 0xFF) shl 24) or
+                ((p[1].toInt() and 0xFF) shl 16) or
+                ((p[2].toInt() and 0xFF) shl 8) or
+                (p[3].toInt() and 0xFF)
+            return if (extracted != 0) extracted else fallbackId
+        }
+
+        private fun int32Be(value: Int): ByteArray = byteArrayOf(
+            ((value shr 24) and 0xFF).toByte(),
+            ((value shr 16) and 0xFF).toByte(),
+            ((value shr 8) and 0xFF).toByte(),
+            (value and 0xFF).toByte(),
+        )
 
         private fun buildFrame(cmd: Byte, key: Byte, flag: Byte, data: ByteArray): ByteArray {
             val bodyLen = data.size + 3

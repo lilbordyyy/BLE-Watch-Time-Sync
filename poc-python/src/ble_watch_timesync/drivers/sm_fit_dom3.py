@@ -17,6 +17,11 @@ _KEY_TIME = 0x01
 _KEY_TIME_ZONE = 0x02
 _FLAG_UPDATE = 0x00
 
+_CMD_SESSION = 0x03
+_KEY_IDENTITY = 0x01
+_KEY_SESSION = 0x02
+_FLAG_CREATE = 0x20
+
 
 def crc16_arc(data: bytes) -> int:
     """Compute CRC-16/ARC (IBM): reflected poly 0xA001, init 0x0000, no final XOR."""
@@ -53,6 +58,18 @@ class SmFitDom3Driver(WatchDriver):
         del service_uuids
         upper_name = (name or "").upper()
         return any(token in upper_name for token in ("DOM 3", "DOM3", "SMDOM3"))
+
+    def encode_identity(self, random_id: int) -> bytes:
+        """Encode the 13-byte SMA BLE v3 IDENTITY (first-bind) frame."""
+        return _build_frame(
+            _CMD_SESSION, _KEY_IDENTITY, _FLAG_CREATE, struct.pack(">I", random_id & 0xFFFFFFFF)
+        )
+
+    def encode_session(self, session_id: int) -> bytes:
+        """Encode the 13-byte SMA BLE v3 SESSION (login) frame."""
+        return _build_frame(
+            _CMD_SESSION, _KEY_SESSION, _FLAG_CREATE, struct.pack(">I", session_id & 0xFFFFFFFF)
+        )
 
     def encode_timezone_payload(self, dt: datetime) -> bytes:
         """Encode the 10-byte SMA BLE v3 TIME_ZONE frame (offset in 15-min units)."""
