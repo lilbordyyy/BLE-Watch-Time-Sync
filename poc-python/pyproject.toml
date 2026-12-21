@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ble-watch-timesync"
+version = "0.1.0"
+description = "Offline BLE time sync PoC for Kospet Tank T2 and Swiss Military DOM 3"
+requires-python = ">=3.12"
+dependencies = [
+    "bleak>=0.22",
+]
+
+[project.scripts]
+watch-timesync = "ble_watch_timesync.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ble_watch_timesync"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

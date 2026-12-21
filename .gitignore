@@ -1,0 +1,25 @@
+# BLE captures (keep folder via .gitkeep)
+captures/*
+!captures/.gitkeep
+
+# Logs and packet captures
+*.log
+*.pcap
+*.pcapng
+btsnoop_hci.*
+
+# Python / uv / ruff / pytest
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+
+# Android
+*.keystore
+*.jks
+local.properties
+build/
+.gradle/
