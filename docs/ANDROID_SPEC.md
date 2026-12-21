@@ -40,6 +40,9 @@ Live time-sync writes are allowed for `VERIFIED`, `PUBLIC_SPEC`, and `INFERRED` 
 
 ## BLE Manager & Command Queue
 
+- `BleManager` serializes active BLE operations (`scanDevices`, `inspectDevice`, `syncTime`) with a `Mutex` (fail-fast if busy), awaits a single `requestMtu(247)` negotiation per connection (`3s` timeout), and fails `connected` immediately on non-zero GATT status.
 - `BleCommandQueue` runs writes strictly FIFO using a coroutine `Mutex` with a configurable pacing delay (default `60L` ms) and per-command timeout.
-- `BleManager` handles scan, connect, best-effort MTU request, service discovery, optional standard Battery Level read (`0x180F` / `0x2A19`), optional CCCD `0x2902` notification setup (`driver.notifyTargets`), queued writes awaiting `onCharacteristicWrite`, and clean disconnect/close on success, failure, or timeout.
+- For `SmFitDom3Driver` (SMA BLE v3), `BleManager` enables CCCD `0x2902` notifications on `6e400003`, caches the watch `mId` in `SharedPreferences` (`sm_fit_sessions`, keyed by uppercase address), runs `SESSION` (falling back to `IDENTITY` on NACK/timeout with `20s` confirm window), and awaits matching reply frames (6-byte header-only ACK/NACK or full frame) for `TIME_ZONE` and `TIME`. Removing a saved watch clears its cached session.
+- `BleManager` builds time payloads using `nowProvider()` right before writing (after connection and handshake complete) and returns the exact `ZonedDateTime` sent.
+- `BleManager` handles scan (`onScanFailed` fails fast), connect, service discovery, optional standard Battery Level read (`0x180F` / `0x2A19`), optional CCCD `0x2902` notification setup (`driver.notifyTargets`), queued writes awaiting `onCharacteristicWrite`, and clean disconnect/close on success, failure, or timeout.
 - GATT Inspector formats a shareable report with the device MAC address redacted by default (`REDACTED`), listing service UUIDs, characteristic UUIDs, properties, descriptors, and whether `0x1805` (CTS) or `0x180F` (Battery) is present.

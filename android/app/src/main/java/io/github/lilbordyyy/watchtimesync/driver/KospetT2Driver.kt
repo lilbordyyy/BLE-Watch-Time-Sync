@@ -23,11 +23,7 @@ class KospetT2Driver : WatchDriver {
         if (upperName.contains("TANK T2") || upperName.contains("TANK_T2")) {
             score += 80
         }
-        if (
-            advertisedUuids.any {
-                it == ADVERTISED_SERVICE_UUID || it.toString().lowercase(Locale.ROOT).contains("5536")
-            }
-        ) {
+        if (advertisedUuids.any { it == ADVERTISED_SERVICE_UUID }) {
             score += 40
         }
         return score

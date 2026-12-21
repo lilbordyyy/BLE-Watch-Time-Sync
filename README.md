@@ -35,10 +35,10 @@ uv sync --dev
 uv run watch-timesync scan --timeout 8
 
 # Inspect GATT services, characteristics, and ATT handles (optional redacted JSON export)
-uv run watch-timesync inspect --address XX:XX:XX:XX:XX:XX --json-out captures/gatt.json
+uv run watch-timesync inspect --address XX:XX:XX:XX:XX:XX --json-out ../captures/gatt.json
 
 # Parse ATT writes/notifications from an Android btsnoop log or bugreport .zip
-uv run watch-timesync parse-snoop captures/btsnoop_hci.log --writes-only --handle 0x001a
+uv run watch-timesync parse-snoop ../captures/btsnoop_hci.log --writes-only --handle 0x001a
 
 # Dry-run payload encoding (no Bluetooth hardware needed)
 uv run watch-timesync sync --driver cts --address 00:00:00:00:00:00 --dry-run

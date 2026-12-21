@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
+import tempfile
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +30,33 @@ def _parse_hex_handle(value: str) -> int:
     if not (0 <= handle <= 0xFFFF):
         raise ValueError(f"Handle out of uint16 range: {value!r}")
     return handle
+
+
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("Timeout must be greater than 0.")
+    return parsed
+
+
+def _non_negative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("Limit must be 0 or greater (0 = unlimited).")
+    return parsed
+
+
+def _atomic_write_text(dest: Path, text: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_name, dest)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
 
 
 async def _cmd_scan(timeout: float) -> int:
@@ -114,8 +143,7 @@ async def _cmd_inspect(
             "services": services_export,
         }
         try:
-            json_out.parent.mkdir(parents=True, exist_ok=True)
-            json_out.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+            _atomic_write_text(json_out, json.dumps(snapshot, indent=2) + "\n")
         except OSError as exc:
             print(f"Failed to write JSON export to {json_out}: {exc}", file=sys.stderr)
             return 1
@@ -177,18 +205,26 @@ async def _cmd_sync(driver_id: str, address: str, timeout: float, dry_run: bool)
         print(str(exc), file=sys.stderr)
         return 1
 
-    now = datetime.now().astimezone()
     if dry_run:
-        payload = driver.encode_time_payload(now)
+        now = datetime.now().astimezone()
         print(f"driver: {driver.id}")
         print(f"timestamp: {now.isoformat()}")
-        print(f"payload: {payload.hex()}")
+        build_multi = getattr(driver, "build_sync_packets", None)
+        if callable(build_multi):
+            packets = build_multi(now)
+            for idx, pkt in enumerate(packets, start=1):
+                print(f"packet {idx}: {pkt.hex()}")
+            print(f"payload: {packets[-1].hex()}")
+        else:
+            payload = driver.encode_time_payload(now)
+            print(f"payload: {payload.hex()}")
         return 0
 
     try:
         async with BleakClient(address, timeout=timeout) as client:
+            now = datetime.now().astimezone()
             payload = await driver.sync(client, now)
-    except (TimeoutError, BleakError, OSError) as exc:
+    except (TimeoutError, BleakError, OSError, ValueError, RuntimeError) as exc:
         print(f"BLE sync failed for {address}: {exc}", file=sys.stderr)
         return 1
 
@@ -206,7 +242,9 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     scan_parser = subparsers.add_parser("scan", help="Scan nearby BLE devices.")
-    scan_parser.add_argument("--timeout", type=float, default=8.0, help="Scan timeout in seconds.")
+    scan_parser.add_argument(
+        "--timeout", type=_positive_float, default=8.0, help="Scan timeout in seconds (> 0)."
+    )
 
     inspect_parser = subparsers.add_parser(
         "inspect",
@@ -214,7 +252,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     inspect_parser.add_argument("--address", required=True, help="Target BLE device address.")
     inspect_parser.add_argument(
-        "--timeout", type=float, default=10.0, help="Connection timeout in seconds."
+        "--timeout",
+        type=_positive_float,
+        default=10.0,
+        help="Connection timeout in seconds (> 0).",
     )
     inspect_parser.add_argument(
         "--json-out",
@@ -245,19 +286,24 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     snoop_parser.add_argument(
         "--limit",
-        type=int,
+        type=_non_negative_int,
         default=100,
-        help="Maximum number of rows to print (default: 100).",
+        help="Maximum number of rows to print (default: 100; 0 = unlimited).",
     )
 
     driver_ids = [drv.id for drv in list_drivers()]
     sync_parser = subparsers.add_parser("sync", help="Sync current local time to a watch.")
     sync_parser.add_argument(
-        "--driver", required=True, choices=driver_ids, help="Driver id to use."
+        "--driver",
+        required=True,
+        help=f"Driver id to use ({', '.join(driver_ids)}; legacy aliases supported).",
     )
     sync_parser.add_argument("--address", required=True, help="Target BLE device address.")
     sync_parser.add_argument(
-        "--timeout", type=float, default=10.0, help="Connection timeout in seconds."
+        "--timeout",
+        type=_positive_float,
+        default=10.0,
+        help="Connection timeout in seconds (> 0).",
     )
     sync_parser.add_argument(
         "--dry-run",

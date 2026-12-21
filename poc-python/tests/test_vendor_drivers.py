@@ -99,3 +99,129 @@ def test_sm_fit_dom3_identity_and_session_frames() -> None:
     assert (magic, ver, length) == (0xAB, 0x01, 7)
     assert crc == crc16_arc(session[6:])
     assert session[6:] == bytes([0x03, 0x02, 0x20, 0x01, 0x02, 0x03, 0x04])
+
+
+def test_kospet_tank_t2_rejects_unrelated_uuid_with_5536() -> None:
+    driver = KospetT2Driver()
+    assert not driver.matches_device("Random Sensor", ["12345678-5536-4000-8000-000000000000"])
+    assert driver.matches_device(None, ["5536"])
+
+
+def _reply_frame(cmd: int, key: int, flag: int, *, flags: int = 0x11, data: bytes = b"") -> bytes:
+    body = bytes([cmd, key, flag]) + data
+    crc = crc16_arc(body)
+    return struct.pack(">BBHH", 0xAB, flags, len(body), crc) + body
+
+
+class _FakeBleClient:
+    def __init__(self, responses: list[list[bytes]]) -> None:
+        self._responses = responses
+        self._cb = None
+        self.writes: list[tuple[str, bytes, bool]] = []
+        self.started = False
+        self.stopped = False
+
+    async def start_notify(self, _uuid: str, callback) -> None:
+        self.started = True
+        self._cb = callback
+
+    async def stop_notify(self, _uuid: str) -> None:
+        self.stopped = True
+
+    async def write_gatt_char(self, uuid: str, data: bytes, response: bool = True) -> None:
+        self.writes.append((uuid, bytes(data), response))
+        if self._responses and self._cb is not None:
+            for frame in self._responses.pop(0):
+                self._cb(0, bytearray(frame))
+
+
+async def test_sm_fit_dom3_sync_identity_then_tz_then_time_skips_unsolicited() -> None:
+    driver = SmFitDom3Driver()
+    dt = datetime(2026, 12, 21, 21, 30, 45, tzinfo=timezone(timedelta(hours=6)))
+    unsolicited = bytes([0xAB, 0x01, 0x00, 0x03, 0x00, 0x00, 0x02, 0x01, 0x00])
+    header_only_ack = bytes([0xAB, 0x11, 0x00, 0x00, 0x00, 0x00])
+
+    client = _FakeBleClient(
+        responses=[
+            [unsolicited, _reply_frame(0x03, 0x01, 0x20, data=b"\x01\x02\x03\x04")],
+            [header_only_ack],
+            [_reply_frame(0x02, 0x01, 0x00)],
+        ]
+    )
+    final_frame = await driver.sync(client, dt, timeout=1.0, identity_timeout=1.0)
+    assert client.started and client.stopped
+    assert len(client.writes) == 3
+    assert client.writes[0][1][6:9] == bytes([0x03, 0x01, 0x20])
+    assert client.writes[1][1][6:9] == bytes([0x02, 0x02, 0x00])
+    assert client.writes[2][1][6:9] == bytes([0x02, 0x01, 0x00])
+    assert final_frame == client.writes[2][1]
+
+
+async def test_sm_fit_dom3_sync_session_nack_falls_back_to_identity() -> None:
+    driver = SmFitDom3Driver()
+    dt = datetime(2026, 12, 21, 21, 30, 45, tzinfo=UTC)
+    client = _FakeBleClient(
+        responses=[
+            [_reply_frame(0x03, 0x02, 0x20, flags=0x31)],  # SESSION NACK
+            [_reply_frame(0x03, 0x01, 0x20, data=b"\x00\x00\x00\x42")],  # IDENTITY ACK
+            [_reply_frame(0x02, 0x02, 0x00)],  # TZ ACK
+            [_reply_frame(0x02, 0x01, 0x00)],  # TIME ACK
+        ]
+    )
+    await driver.sync(client, dt, session_id=0x1111, timeout=1.0, identity_timeout=1.0)
+    assert len(client.writes) == 4
+    assert client.writes[0][1][6:9] == bytes([0x03, 0x02, 0x20])
+    assert client.writes[1][1][6:9] == bytes([0x03, 0x01, 0x20])
+
+
+async def test_sm_fit_dom3_sync_raises_on_timeout_and_nack() -> None:
+    driver = SmFitDom3Driver()
+    dt = datetime(2026, 12, 21, 21, 30, 45, tzinfo=UTC)
+
+    timeout_client = _FakeBleClient(responses=[[]])
+    with pytest.raises(RuntimeError, match="timed out"):
+        await driver.sync(timeout_client, dt, timeout=0.05, identity_timeout=0.05)
+
+    nack_client = _FakeBleClient(
+        responses=[
+            [_reply_frame(0x03, 0x01, 0x20, data=b"\x00\x00\x00\x01")],
+            [_reply_frame(0x02, 0x02, 0x00, flags=0x31)],
+        ]
+    )
+    with pytest.raises(RuntimeError, match="NACK"):
+        await driver.sync(nack_client, dt, timeout=0.5, identity_timeout=0.5)
+
+
+def test_cli_dry_run_vendor_drivers_and_legacy_alias(capsys: pytest.CaptureFixture[str]) -> None:
+    from ble_watch_timesync.cli import main
+
+    assert (
+        main(["sync", "--driver", "kospet_tank_t2", "--address", "00:00:00:00:00:00", "--dry-run"])
+        == 0
+    )
+    out_k = capsys.readouterr().out
+    assert "driver: kospet_tank_t2" in out_k
+    assert "payload: a3" in out_k
+
+    assert (
+        main(["sync", "--driver", "sm_fit_dom3", "--address", "00:00:00:00:00:00", "--dry-run"])
+        == 0
+    )
+    out_d = capsys.readouterr().out
+    assert "packet 1: ab010004" in out_d
+    assert "packet 2: ab010009" in out_d
+
+    assert (
+        main(
+            [
+                "sync",
+                "--driver",
+                "swiss_military_dom3",
+                "--address",
+                "00:00:00:00:00:00",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    assert "driver: sm_fit_dom3" in capsys.readouterr().out

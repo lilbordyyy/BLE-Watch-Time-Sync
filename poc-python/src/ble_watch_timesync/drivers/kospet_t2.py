@@ -30,7 +30,7 @@ class KospetT2Driver(WatchDriver):
         if "TANK T2" in upper_name or "TANK_T2" in upper_name:
             return True
         advertised = {uuid.lower() for uuid in service_uuids}
-        return self.ADVERTISED_SERVICE_UUID in advertised or any("5536" in u for u in advertised)
+        return self.ADVERTISED_SERVICE_UUID in advertised or bool(advertised & {"5536", "0x5536"})
 
     def encode_time_payload(self, dt: datetime) -> bytes:
         """Encode a timezone-aware datetime into the 8-byte 0xA3 Tank T2 command."""
