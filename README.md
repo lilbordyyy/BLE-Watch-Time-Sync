@@ -1,6 +1,6 @@
-# ble-watch-timesync
+# BLE-Watch-Time-Sync
 
-[![CI](https://github.com/lilbordyyy/ble-watch-timesync/actions/workflows/ci.yml/badge.svg)](https://github.com/lilbordyyy/ble-watch-timesync/actions/workflows/ci.yml)
+[![CI](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/actions/workflows/ci.yml/badge.svg)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/actions/workflows/ci.yml)
 
 Offline Bluetooth Low Energy (BLE) time sync for smartwatches. No vendor cloud, no accounts, and no phone telemetry.
 
@@ -16,7 +16,7 @@ See `docs/protocols/` for clean-room protocol tables.
 
 ## Android App (`Watch TimeSync`)
 
-Install the latest APK from [GitHub Releases](https://github.com/lilbordyyy/ble-watch-timesync/releases) (or download `watch-timesync-debug-apk` from GitHub Actions runs).
+Install the latest APK from [GitHub Releases](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases) (or download `watch-timesync-debug-apk` from GitHub Actions runs).
 
 - **Offline only:** Requests Bluetooth permissions only. Zero `android.permission.INTERNET` permission (enforced against both source and merged manifests in CI).
 - **Built-in GATT Inspector:** Inspect any BLE device's services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
