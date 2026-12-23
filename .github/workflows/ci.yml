@@ -67,7 +67,7 @@ jobs:
           fi
 
       - name: Upload debug APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: watch-timesync-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
