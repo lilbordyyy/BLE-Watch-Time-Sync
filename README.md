@@ -16,7 +16,7 @@ See `docs/protocols/` for clean-room protocol tables.
 
 ## Android App (`Watch TimeSync`)
 
-Install the latest APK from [GitHub Releases](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases) (or download `watch-timesync-debug-apk` from GitHub Actions runs).
+Install the latest APK from [GitHub Releases](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases) (or download `watch-timesync-debug-apk` from GitHub Actions runs). Note: published CI APKs are currently **debug builds** (no release signing keystore is configured in GitHub Secrets yet).
 
 - **Offline only:** Requests Bluetooth permissions only. Zero `android.permission.INTERNET` permission (enforced against both source and merged manifests in CI).
 - **Built-in GATT Inspector:** Inspect any BLE device's services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
@@ -25,9 +25,9 @@ Install the latest APK from [GitHub Releases](https://github.com/lilbordyyy/BLE-
 
 ## Python CLI PoC
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). On Windows 11, install `uv` in PowerShell with `irm https://astral.sh/uv/install.ps1 | iex` and ensure Bluetooth + Location Services are enabled for BLE scanning.
 
-```bash
+```powershell
 cd poc-python
 uv sync --dev
 ```

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import struct
 import zipfile
 from datetime import UTC, datetime
@@ -14,8 +15,10 @@ from ble_watch_timesync.snoop import (
     BTSNOOP_EPOCH_DELTA_US,
     DATALINK_H1,
     DATALINK_H4,
+    MAX_RECORD_FRAME_BYTES,
     parse_btsnoop_bytes,
     parse_btsnoop_file,
+    parse_btsnoop_stream,
 )
 
 
@@ -273,3 +276,29 @@ def test_inline_handle_filter_and_early_limit_stop(tmp_path: Path) -> None:
         zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log", data)
     by_zip = parse_btsnoop_file(zip_file, handle=0x001A, limit=2)
     assert [pkt.payload for pkt in by_zip] == [b"\x01", b"\x03"]
+
+    stream = io.BytesIO(data)
+    streamed = parse_btsnoop_stream(stream, handle=0x001A, limit=1)
+    assert len(streamed) == 1
+    assert stream.tell() < len(data) - len(truncated_tail)
+
+
+def test_rejects_oversized_record_incl_len() -> None:
+    ts = datetime(2026, 9, 2, 10, 0, 0, tzinfo=UTC)
+    bogus = struct.pack(
+        ">IIIIQ", MAX_RECORD_FRAME_BYTES + 1, MAX_RECORD_FRAME_BYTES + 1, 0, 0, _btsnoop_ts(ts)
+    )
+    raw = _build_header(DATALINK_H4) + bogus
+    with pytest.raises(ValueError, match="incl_len exceeds max frame size"):
+        parse_btsnoop_bytes(raw)
+    with pytest.raises(ValueError, match="incl_len exceeds max frame size"):
+        parse_btsnoop_stream(io.BytesIO(raw))
+
+
+def test_cli_rejects_nan_and_inf_timeout(tmp_path: Path) -> None:
+    dummy = tmp_path / "empty.log"
+    dummy.write_bytes(_build_header(DATALINK_H4))
+    with pytest.raises(SystemExit):
+        main(["scan", "--timeout", "nan"])
+    with pytest.raises(SystemExit):
+        main(["scan", "--timeout", "inf"])

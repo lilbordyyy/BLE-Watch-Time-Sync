@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import struct
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -155,6 +156,40 @@ async def test_sm_fit_dom3_sync_identity_then_tz_then_time_skips_unsolicited() -
     assert client.writes[1][1][6:9] == bytes([0x02, 0x02, 0x00])
     assert client.writes[2][1][6:9] == bytes([0x02, 0x01, 0x00])
     assert final_frame == client.writes[2][1]
+    assert driver.last_session_id == 0x01020304
+
+
+async def test_sm_fit_dom3_sync_handles_delayed_async_notifications() -> None:
+    driver = SmFitDom3Driver()
+    replies = [
+        _reply_frame(0x03, 0x01, 0x20, data=b"\x00\x00\x00\x55"),
+        _reply_frame(0x02, 0x02, 0x00),
+        _reply_frame(0x02, 0x01, 0x00),
+    ]
+
+    class _AsyncBleClient:
+        def __init__(self) -> None:
+            self._cb = None
+            self.writes: list[bytes] = []
+
+        async def start_notify(self, _uuid: str, callback) -> None:
+            self._cb = callback
+
+        async def stop_notify(self, _uuid: str) -> None:
+            return None
+
+        async def write_gatt_char(self, _uuid: str, data: bytes, response: bool = True) -> None:
+            assert response is True
+            self.writes.append(bytes(data))
+            frame = replies.pop(0)
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.01, self._cb, 0, bytearray(frame))
+
+    client = _AsyncBleClient()
+    await driver.sync(client, None, timeout=1.0, identity_timeout=1.0)
+    assert len(client.writes) == 3
+    assert driver.last_session_id == 0x55
+    assert driver.last_synced_at is not None
 
 
 async def test_sm_fit_dom3_sync_session_nack_falls_back_to_identity() -> None:

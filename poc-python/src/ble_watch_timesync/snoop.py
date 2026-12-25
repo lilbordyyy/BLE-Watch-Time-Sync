@@ -16,6 +16,7 @@ BTSNOOP_VERSION = 1
 DATALINK_H1 = 1001
 DATALINK_H4 = 1002
 DEFAULT_MAX_ZIP_BYTES = 256 * 1024 * 1024
+MAX_RECORD_FRAME_BYTES = 65_536
 
 ATT_CID = 0x0004
 HCI_ACL_INDICATOR = 0x02
@@ -185,6 +186,11 @@ def parse_btsnoop_bytes(
     while offset + _RECORD_HEADER_STRUCT.size <= data_len:
         _orig_len, incl_len, flags, _drops, ts_us = _RECORD_HEADER_STRUCT.unpack_from(mv, offset)
         offset += _RECORD_HEADER_STRUCT.size
+        if incl_len > MAX_RECORD_FRAME_BYTES:
+            raise ValueError(
+                f"BTSnoop record incl_len exceeds max frame size "
+                f"({incl_len} > {MAX_RECORD_FRAME_BYTES})"
+            )
 
         frame_end = offset + incl_len
         if frame_end > data_len:
@@ -231,25 +237,51 @@ def parse_btsnoop_stream(
     wanted_opcodes = set(ATT_OPCODES) if opcodes is None else opcodes
     packets: list[AttPacket] = []
     record_index = 0
+    header_buf = bytearray(_RECORD_HEADER_STRUCT.size)
+    header_mv = memoryview(header_buf)
+    frame_buf = bytearray()
 
     while True:
-        rec_hdr, total_read = _read_exact(
-            stream, _RECORD_HEADER_STRUCT.size, total_read=total_read, max_bytes=max_bytes
-        )
-        if len(rec_hdr) < _RECORD_HEADER_STRUCT.size:
+        hdr_read = 0
+        while hdr_read < _RECORD_HEADER_STRUCT.size:
+            chunk = stream.read(_RECORD_HEADER_STRUCT.size - hdr_read)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if max_bytes is not None and total_read > max_bytes:
+                raise ValueError(f"BTSnoop stream exceeds max size (> {max_bytes} bytes)")
+            header_mv[hdr_read : hdr_read + len(chunk)] = chunk
+            hdr_read += len(chunk)
+        if hdr_read < _RECORD_HEADER_STRUCT.size:
             break
 
-        _orig_len, incl_len, flags, _drops, ts_us = _RECORD_HEADER_STRUCT.unpack_from(rec_hdr, 0)
-        frame, total_read = _read_exact(
-            stream, incl_len, total_read=total_read, max_bytes=max_bytes
-        )
-        if len(frame) < incl_len:
+        _orig_len, incl_len, flags, _drops, ts_us = _RECORD_HEADER_STRUCT.unpack_from(header_mv, 0)
+        if incl_len > MAX_RECORD_FRAME_BYTES:
+            raise ValueError(
+                f"BTSnoop record incl_len exceeds max frame size "
+                f"({incl_len} > {MAX_RECORD_FRAME_BYTES})"
+            )
+
+        if len(frame_buf) < incl_len:
+            frame_buf.extend(bytes(incl_len - len(frame_buf)))
+        frame_mv = memoryview(frame_buf)
+        got = 0
+        while got < incl_len:
+            chunk = stream.read(incl_len - got)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if max_bytes is not None and total_read > max_bytes:
+                raise ValueError(f"BTSnoop stream exceeds max size (> {max_bytes} bytes)")
+            frame_mv[got : got + len(chunk)] = chunk
+            got += len(chunk)
+        if got < incl_len:
             # Stop cleanly on a truncated trailing record.
             break
 
         record_index += 1
         pkt = _decode_att_packet(
-            memoryview(frame),
+            frame_mv,
             0,
             incl_len,
             flags,
