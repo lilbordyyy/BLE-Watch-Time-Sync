@@ -126,6 +126,10 @@ class SmFitDom3Driver(WatchDriver):
     NUS_NOTIFY_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
     service_uuids = ()
 
+    def __init__(self) -> None:
+        self.last_session_id: int | None = None
+        self.last_synced_at: datetime | None = None
+
     def matches_device(self, name: str | None, service_uuids: Sequence[str]) -> bool:
         """Match ONLY on device name to avoid false matches on generic Nordic UART."""
         del service_uuids
@@ -244,9 +248,11 @@ class SmFitDom3Driver(WatchDriver):
                     )
                 if reply.is_nack:
                     raise RuntimeError("IDENTITY handshake rejected (NACK)")
-                extract_session_id(reply, fallback_id=random_id)
+                active_session = extract_session_id(reply, fallback_id=random_id)
 
+            self.last_session_id = active_session
             synced_dt = datetime.now().astimezone() if dt is None else dt
+            self.last_synced_at = synced_dt
             tz_frame, time_frame = self.build_sync_packets(synced_dt)
 
             tz_reply = await self._write_and_await_reply(

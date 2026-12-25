@@ -27,6 +27,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZonedDateTime
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
 /**
@@ -68,9 +70,9 @@ class BleManager(private val context: Context) {
             val scanner = bluetoothAdapter?.bluetoothLeScanner
                 ?: throw IllegalStateException("Bluetooth LE scanner unavailable")
 
-            val found = linkedMapOf<String, ScanResultItem>()
+            val found = ConcurrentHashMap<String, ScanResultItem>()
             val scanError = CompletableDeferred<Int>()
-            var lastUiUpdateNs = 0L
+            val lastUiUpdateNs = AtomicLong(0L)
             val uiThrottleNs = 250_000_000L
             val callback = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -89,9 +91,11 @@ class BleManager(private val context: Context) {
                         matchedConfidence = match?.confidence,
                     )
                     val nowNs = System.nanoTime()
-                    if (lastUiUpdateNs == 0L || nowNs - lastUiUpdateNs >= uiThrottleNs) {
-                        lastUiUpdateNs = nowNs
-                        onResult(found.values.sortedByDescending { it.rssi })
+                    val prevNs = lastUiUpdateNs.get()
+                    if (prevNs == 0L || nowNs - prevNs >= uiThrottleNs) {
+                        if (lastUiUpdateNs.compareAndSet(prevNs, nowNs)) {
+                            onResult(found.values.sortedByDescending { it.rssi })
+                        }
                     }
                 }
 
@@ -195,79 +199,30 @@ class BleManager(private val context: Context) {
             enableDriverNotifications(session, services, driver)
 
             val sessionKey = address.uppercase()
-            var cachedSessionId = if (sessionPrefs.contains(sessionKey)) {
+            val cachedSessionId = if (sessionPrefs.contains(sessionKey)) {
                 sessionPrefs.getInt(sessionKey, 0).takeIf { it != 0 }
             } else {
                 null
             }
 
-            if (cachedSessionId != null) {
-                val reply = runCatching {
+            runDom3HandshakeAndSync(
+                driver = driver,
+                cachedSessionId = cachedSessionId,
+                nowProvider = nowProvider,
+                randomIdProvider = { Random.nextInt(1, Int.MAX_VALUE) },
+                clearCachedSession = { clearSession(sessionKey) },
+                saveCachedSession = { savedId -> sessionPrefs.edit().putInt(sessionKey, savedId).apply() },
+                writeAndAwait = { cmd, expectedCmd, expectedKey, timeoutMs ->
                     writeAndAwaitReply(
                         session = session,
                         services = services,
-                        cmd = driver.buildSessionCommand(cachedSessionId),
-                        expectedCmd = SmFitDom3Driver.CMD_SESSION_INT,
-                        expectedKey = SmFitDom3Driver.KEY_SESSION_INT,
-                        timeoutMs = 5_000L,
+                        cmd = cmd,
+                        expectedCmd = expectedCmd,
+                        expectedKey = expectedKey,
+                        timeoutMs = timeoutMs,
                     )
-                }.getOrNull()
-                if (reply == null || reply.isNack) {
-                    clearSession(sessionKey)
-                    cachedSessionId = null
-                }
-            }
-
-            if (cachedSessionId == null) {
-                val randomId = Random.nextInt(1, Int.MAX_VALUE)
-                val reply = writeAndAwaitReply(
-                    session = session,
-                    services = services,
-                    cmd = driver.buildIdentityCommand(randomId),
-                    expectedCmd = SmFitDom3Driver.CMD_SESSION_INT,
-                    expectedKey = SmFitDom3Driver.KEY_IDENTITY_INT,
-                    timeoutMs = 20_000L,
-                )
-                if (reply == null) {
-                    throw IllegalStateException(
-                        "IDENTITY handshake timed out (confirm on watch if prompted)",
-                    )
-                }
-                if (reply.isNack) {
-                    throw IllegalStateException("IDENTITY handshake rejected (NACK)")
-                }
-                val savedId = SmFitDom3Driver.extractSessionId(reply, fallbackId = randomId)
-                sessionPrefs.edit().putInt(sessionKey, savedId).apply()
-            }
-
-            val syncedAt = nowProvider()
-            val (tzCmd, timeCmd) = driver.buildSyncCommands(syncedAt)
-
-            val tzReply = writeAndAwaitReply(
-                session = session,
-                services = services,
-                cmd = tzCmd,
-                expectedCmd = SmFitDom3Driver.CMD_SET_INT,
-                expectedKey = SmFitDom3Driver.KEY_TIME_ZONE_INT,
-                timeoutMs = 5_000L,
-            ) ?: throw IllegalStateException("Watch did not acknowledge time command")
-            if (tzReply.isNack) {
-                throw IllegalStateException("Watch rejected time zone command (NACK)")
-            }
-
-            val timeReply = writeAndAwaitReply(
-                session = session,
-                services = services,
-                cmd = timeCmd,
-                expectedCmd = SmFitDom3Driver.CMD_SET_INT,
-                expectedKey = SmFitDom3Driver.KEY_TIME_INT,
-                timeoutMs = 5_000L,
-            ) ?: throw IllegalStateException("Watch did not acknowledge time command")
-            if (timeReply.isNack) {
-                throw IllegalStateException("Watch rejected time command (NACK)")
-            }
-
-            syncedAt
+                },
+            )
         }
     }
 
@@ -577,5 +532,81 @@ class BleManager(private val context: Context) {
     companion object {
         private const val SESSION_PREFS_NAME = "sm_fit_sessions"
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        /**
+         * Pure-Kotlin DOM 3 handshake and time-sync coordinator.
+         * Propagates real disconnect/GATT exceptions without clearing the cached session ID;
+         * only clears and falls back to IDENTITY on SESSION timeout (null) or NACK.
+         */
+        internal suspend fun runDom3HandshakeAndSync(
+            driver: SmFitDom3Driver,
+            cachedSessionId: Int?,
+            nowProvider: () -> ZonedDateTime,
+            randomIdProvider: () -> Int,
+            clearCachedSession: () -> Unit,
+            saveCachedSession: (Int) -> Unit,
+            writeAndAwait: suspend (
+                cmd: GattWriteCommand,
+                expectedCmd: Int,
+                expectedKey: Int,
+                timeoutMs: Long,
+            ) -> SmFitDom3Driver.SmaFrame?,
+        ): ZonedDateTime {
+            var activeSessionId = cachedSessionId
+            if (activeSessionId != null) {
+                val reply = writeAndAwait(
+                    driver.buildSessionCommand(activeSessionId),
+                    SmFitDom3Driver.CMD_SESSION_INT,
+                    SmFitDom3Driver.KEY_SESSION_INT,
+                    5_000L,
+                )
+                if (reply == null || reply.isNack) {
+                    clearCachedSession()
+                    activeSessionId = null
+                }
+            }
+
+            if (activeSessionId == null) {
+                val randomId = randomIdProvider()
+                val reply = writeAndAwait(
+                    driver.buildIdentityCommand(randomId),
+                    SmFitDom3Driver.CMD_SESSION_INT,
+                    SmFitDom3Driver.KEY_IDENTITY_INT,
+                    20_000L,
+                ) ?: throw IllegalStateException(
+                    "IDENTITY handshake timed out (confirm on watch if prompted)",
+                )
+                if (reply.isNack) {
+                    throw IllegalStateException("IDENTITY handshake rejected (NACK)")
+                }
+                val savedId = SmFitDom3Driver.extractSessionId(reply, fallbackId = randomId)
+                saveCachedSession(savedId)
+            }
+
+            val syncedAt = nowProvider()
+            val (tzCmd, timeCmd) = driver.buildSyncCommands(syncedAt)
+
+            val tzReply = writeAndAwait(
+                tzCmd,
+                SmFitDom3Driver.CMD_SET_INT,
+                SmFitDom3Driver.KEY_TIME_ZONE_INT,
+                5_000L,
+            ) ?: throw IllegalStateException("Watch did not acknowledge time command")
+            if (tzReply.isNack) {
+                throw IllegalStateException("Watch rejected time zone command (NACK)")
+            }
+
+            val timeReply = writeAndAwait(
+                timeCmd,
+                SmFitDom3Driver.CMD_SET_INT,
+                SmFitDom3Driver.KEY_TIME_INT,
+                5_000L,
+            ) ?: throw IllegalStateException("Watch did not acknowledge time command")
+            if (timeReply.isNack) {
+                throw IllegalStateException("Watch rejected time command (NACK)")
+            }
+
+            return syncedAt
+        }
     }
 }

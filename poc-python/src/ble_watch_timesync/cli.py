@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from typing import Any
 from bleak import BleakClient, BleakError, BleakScanner
 
 from ble_watch_timesync.drivers import get_driver, list_drivers, match_drivers
+from ble_watch_timesync.drivers.sm_fit_dom3 import SmFitDom3Driver
 from ble_watch_timesync.snoop import WRITE_OPCODES, parse_btsnoop_file
 
 
@@ -34,8 +36,8 @@ def _parse_hex_handle(value: str) -> int:
 
 def _positive_float(value: str) -> float:
     parsed = float(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("Timeout must be greater than 0.")
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("Timeout must be a finite number greater than 0.")
     return parsed
 
 
@@ -192,7 +194,13 @@ def _cmd_parse_snoop(
     return 0
 
 
-async def _cmd_sync(driver_id: str, address: str, timeout: float, dry_run: bool) -> int:
+async def _cmd_sync(
+    driver_id: str,
+    address: str,
+    timeout: float,
+    dry_run: bool,
+    session_id: int | None = None,
+) -> int:
     try:
         driver = get_driver(driver_id)
     except KeyError as exc:
@@ -216,8 +224,12 @@ async def _cmd_sync(driver_id: str, address: str, timeout: float, dry_run: bool)
 
     try:
         async with BleakClient(address, timeout=timeout) as client:
-            now = datetime.now().astimezone()
-            payload = await driver.sync(client, now)
+            if isinstance(driver, SmFitDom3Driver):
+                payload = await driver.sync(client, None, session_id=session_id)
+                now = driver.last_synced_at or datetime.now().astimezone()
+            else:
+                now = datetime.now().astimezone()
+                payload = await driver.sync(client, now)
     except (TimeoutError, BleakError, OSError, ValueError, RuntimeError) as exc:
         print(f"BLE sync failed for {address}: {exc}", file=sys.stderr)
         return 1
@@ -225,6 +237,8 @@ async def _cmd_sync(driver_id: str, address: str, timeout: float, dry_run: bool)
     print(f"driver: {driver.id}")
     print(f"timestamp: {now.isoformat()}")
     print(f"sent payload: {payload.hex()}")
+    if isinstance(driver, SmFitDom3Driver) and driver.last_session_id is not None:
+        print(f"session id: {driver.last_session_id}")
     return 0
 
 
@@ -300,6 +314,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Connection timeout in seconds (> 0).",
     )
     sync_parser.add_argument(
+        "--session-id",
+        type=int,
+        default=None,
+        help="Optional cached DOM 3 session id to skip IDENTITY bind prompt.",
+    )
+    sync_parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Encode and print the payload without touching Bluetooth hardware.",
@@ -309,6 +329,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the watch-timesync CLI."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except Exception:
+                pass
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -337,6 +363,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 address=args.address,
                 timeout=args.timeout,
                 dry_run=args.dry_run,
+                session_id=args.session_id,
             )
         )
     parser.error(f"Unknown command: {args.command}")
