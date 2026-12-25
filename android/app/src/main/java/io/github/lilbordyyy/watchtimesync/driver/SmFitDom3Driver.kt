@@ -18,6 +18,7 @@ class SmFitDom3Driver : WatchDriver {
     override val notifyTargets: List<GattNotifyTarget> = listOf(
         GattNotifyTarget(serviceUuid = NUS_SERVICE_UUID, characteristicUuid = NUS_NOTIFY_CHAR_UUID),
     )
+    override val needsExtendedMtu: Boolean = true
 
     /**
      * Match ONLY on device name. Do NOT match solely on generic Nordic UART (6e400001-...)
