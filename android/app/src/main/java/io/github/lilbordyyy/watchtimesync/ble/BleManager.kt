@@ -70,6 +70,8 @@ class BleManager(private val context: Context) {
 
             val found = linkedMapOf<String, ScanResultItem>()
             val scanError = CompletableDeferred<Int>()
+            var lastUiUpdateNs = 0L
+            val uiThrottleNs = 250_000_000L
             val callback = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
                     val device = result.device ?: return
@@ -86,7 +88,11 @@ class BleManager(private val context: Context) {
                         matchedDriverName = match?.displayName,
                         matchedConfidence = match?.confidence,
                     )
-                    onResult(found.values.sortedByDescending { it.rssi })
+                    val nowNs = System.nanoTime()
+                    if (lastUiUpdateNs == 0L || nowNs - lastUiUpdateNs >= uiThrottleNs) {
+                        lastUiUpdateNs = nowNs
+                        onResult(found.values.sortedByDescending { it.rssi })
+                    }
                 }
 
                 override fun onScanFailed(errorCode: Int) {
@@ -113,7 +119,7 @@ class BleManager(private val context: Context) {
     suspend fun inspectDevice(address: String, fallbackName: String): GattInspectionReport =
         withExclusiveBle {
             withContext(Dispatchers.IO) {
-                withConnectedGatt(address) { session ->
+                withConnectedGatt(address, requestMtu = false) { session ->
                     val services = session.discoverServices()
                     val serviceInfos = services.map { service ->
                         GattServiceInfo(
@@ -162,7 +168,7 @@ class BleManager(private val context: Context) {
             if (driver is SmFitDom3Driver) {
                 return@withContext syncSmFitDom3(address, driver, nowProvider)
             }
-            withConnectedGatt(address) { session ->
+            withConnectedGatt(address, requestMtu = driver.needsExtendedMtu) { session ->
                 val services = session.discoverServices()
                 enableDriverNotifications(session, services, driver)
                 val syncedAt = nowProvider()
@@ -184,7 +190,7 @@ class BleManager(private val context: Context) {
         driver: SmFitDom3Driver,
         nowProvider: () -> ZonedDateTime,
     ): ZonedDateTime {
-        return withConnectedGatt(address) { session ->
+        return withConnectedGatt(address, requestMtu = driver.needsExtendedMtu) { session ->
             val services = session.discoverServices()
             enableDriverNotifications(session, services, driver)
 
@@ -235,8 +241,7 @@ class BleManager(private val context: Context) {
             }
 
             val syncedAt = nowProvider()
-            val tzCmd = driver.buildSyncCommands(syncedAt)[0]
-            val timeCmd = driver.buildSyncCommands(syncedAt)[1]
+            val (tzCmd, timeCmd) = driver.buildSyncCommands(syncedAt)
 
             val tzReply = writeAndAwaitReply(
                 session = session,
@@ -309,6 +314,7 @@ class BleManager(private val context: Context) {
 
     private suspend fun <T> withConnectedGatt(
         address: String,
+        requestMtu: Boolean = false,
         block: suspend (GattSession) -> T,
     ): T {
         val adapter = bluetoothAdapter ?: throw IllegalStateException("Bluetooth adapter unavailable")
@@ -320,8 +326,10 @@ class BleManager(private val context: Context) {
 
         return try {
             withTimeout(12_000L) { session.connected.await() }
-            // Single clean awaited MTU request per connection (proceeds on timeout).
-            session.requestMtuAwait(247, timeoutMs = 3_000L)
+            runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+            if (requestMtu) {
+                session.requestMtuAwait(247, timeoutMs = 1_500L)
+            }
             block(session)
         } finally {
             runCatching { gatt.disconnect() }

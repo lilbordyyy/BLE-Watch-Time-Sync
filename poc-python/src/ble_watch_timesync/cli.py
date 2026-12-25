@@ -167,16 +167,10 @@ def _cmd_parse_snoop(
 
     opcodes = WRITE_OPCODES if writes_only else None
     try:
-        packets = parse_btsnoop_file(path, opcodes=opcodes)
+        packets = parse_btsnoop_file(path, opcodes=opcodes, handle=target_handle, limit=limit)
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"Failed to parse BTSnoop file: {exc}", file=sys.stderr)
         return 1
-
-    if target_handle is not None:
-        packets = [pkt for pkt in packets if pkt.handle == target_handle]
-
-    if limit > 0:
-        packets = packets[:limit]
 
     if not packets:
         print("No matching ATT packets found.")

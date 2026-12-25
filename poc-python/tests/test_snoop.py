@@ -242,3 +242,34 @@ def test_cli_rejects_negative_limit_and_non_positive_timeout(tmp_path: Path) -> 
         main(["scan", "--timeout", "0"])
     with pytest.raises(SystemExit):
         main(["sync", "--driver", "cts", "--address", "00:00:00:00:00:00", "--timeout", "-2"])
+
+
+def test_inline_handle_filter_and_early_limit_stop(tmp_path: Path) -> None:
+    ts = datetime(2026, 9, 1, 10, 0, 0, tzinfo=UTC)
+    truncated_tail = struct.pack(">IIIIQ", 500, 500, 0, 0, _btsnoop_ts(ts)) + b"\x02\x00"
+    data = b"".join(
+        [
+            _build_header(DATALINK_H4),
+            _build_record(_build_att_acl_frame(0x12, 0x001A, b"\x01"), flags=0, ts=ts),
+            _build_record(_build_att_acl_frame(0x12, 0x002B, b"\x02"), flags=0, ts=ts),
+            _build_record(_build_att_acl_frame(0x52, 0x001A, b"\x03"), flags=0, ts=ts),
+            truncated_tail,
+        ]
+    )
+
+    by_bytes = parse_btsnoop_bytes(data, handle=0x001A, limit=1)
+    assert len(by_bytes) == 1
+    assert by_bytes[0].handle == 0x001A
+    assert by_bytes[0].payload == b"\x01"
+
+    log_file = tmp_path / "btsnoop_hci.log"
+    log_file.write_bytes(data)
+    by_log = parse_btsnoop_file(log_file, handle=0x001A, limit=1)
+    assert len(by_log) == 1
+    assert by_log[0].payload == b"\x01"
+
+    zip_file = tmp_path / "bugreport.zip"
+    with zipfile.ZipFile(zip_file, "w") as zf:
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log", data)
+    by_zip = parse_btsnoop_file(zip_file, handle=0x001A, limit=2)
+    assert [pkt.payload for pkt in by_zip] == [b"\x01", b"\x03"]

@@ -46,6 +46,8 @@ interface WatchDriver {
     val serviceUuids: List<UUID>
     val notifyTargets: List<GattNotifyTarget>
         get() = emptyList()
+    val needsExtendedMtu: Boolean
+        get() = false
 
     fun matchScore(name: String?, advertisedUuids: List<UUID>): Int
 

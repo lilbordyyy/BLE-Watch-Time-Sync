@@ -32,6 +32,7 @@ class KospetT2DriverTest {
     fun driverMetadataAndNotifyTargetMatchSpec() {
         assertEquals(DriverConfidence.VERIFIED, driver.confidence)
         assertTrue(driver.canWriteSafely())
+        assertEquals(false, driver.needsExtendedMtu)
         assertEquals(1, driver.notifyTargets.size)
         assertEquals(
             UUID.fromString("000055ff-0000-1000-8000-00805f9b34fb"),
