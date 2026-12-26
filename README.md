@@ -1,10 +1,32 @@
+<div align="center">
+
 # BLE-Watch-Time-Sync
 
-[![CI](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/actions/workflows/ci.yml/badge.svg)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/actions/workflows/ci.yml)
+<p><strong>Offline Bluetooth time sync for smartwatches — zero cloud, zero INTERNET permission.</strong></p>
 
-Offline Bluetooth Low Energy (BLE) time sync for smartwatches. No vendor cloud, no accounts, and no phone telemetry.
+[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/BLE-Watch-Time-Sync/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/lilbordyyy/BLE-Watch-Time-Sync?style=flat-square&label=Release&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases)
+[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Python%203.12%2B-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync#quick-start)
+[![License](https://img.shields.io/badge/License-MIT-161B22?style=flat-square&labelColor=0D1117)](LICENSE)
 
-## Supported Watches (`v1.0.1`)
+<p><a href="#quick-start">Quick Start</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases">Releases</a></p>
+
+<img src="docs/hero-preview.svg" width="860" alt="BLE-Watch-Time-Sync supported protocols and offline CLI preview">
+
+</div>
+
+## Highlights
+
+- **Offline Only:** Zero `android.permission.INTERNET` permission — enforced against both source and merged Android manifests in CI.
+- **No Vendor Apps:** No accounts, no cloud servers, and no phone telemetry. Time sync only (no health tracking, notifications, watch faces, or firmware updates).
+- **Built-in GATT Inspector:** Inspect services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
+- **Safe by Default:** Blocks live writes for drivers marked `pending`.
+
+## Quick Start
+
+**Android App (`Watch TimeSync`):** Download the latest APK from [GitHub Releases](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases) (or `watch-timesync-debug-apk` from GitHub Actions runs). Note: published CI APKs are currently **debug builds** (no release signing keystore is configured in GitHub Secrets yet).
+
+**Supported Watches (`v1.0.1`):**
 
 | Watch / Protocol | Driver ID | Confidence | Notes |
 | --- | --- | --- | --- |
@@ -14,16 +36,10 @@ Offline Bluetooth Low Energy (BLE) time sync for smartwatches. No vendor cloud, 
 
 See `docs/protocols/` for clean-room protocol tables.
 
-## Android App (`Watch TimeSync`)
+## Guides
 
-Install the latest APK from [GitHub Releases](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases) (or download `watch-timesync-debug-apk` from GitHub Actions runs). Note: published CI APKs are currently **debug builds** (no release signing keystore is configured in GitHub Secrets yet).
-
-- **Offline only:** Requests Bluetooth permissions only. Zero `android.permission.INTERNET` permission (enforced against both source and merged manifests in CI).
-- **Built-in GATT Inspector:** Inspect any BLE device's services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
-- **Safety guard:** Blocks live writes for drivers marked `pending`.
-- **Scope:** Time sync only (no health tracking, notifications, watch faces, or firmware updates).
-
-## Python CLI PoC
+<details>
+<summary><strong>Python CLI PoC</strong></summary>
 
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). On Windows 11, install `uv` in PowerShell with `irm https://astral.sh/uv/install.ps1 | iex` and ensure Bluetooth + Location Services are enabled for BLE scanning.
 
@@ -48,7 +64,10 @@ uv run watch-timesync sync --driver kospet_tank_t2 --address 00:00:00:00:00:00 -
 uv run watch-timesync sync --driver sm_fit_dom3 --address 00:00:00:00:00:00 --dry-run
 ```
 
-## Checks
+</details>
+
+<details>
+<summary><strong>Tests & CI Checks</strong></summary>
 
 ```bash
 cd poc-python
@@ -58,12 +77,14 @@ uv run pytest
 
 Android unit tests, manifest `INTERNET` checks, and APK builds run automatically in `.github/workflows/ci.yml`.
 
-## Contributing
+</details>
 
-Contributions for new watches are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+---
 
-Built and tested with help from Google Antigravity.
+<div align="center">
 
-## License
+**Built by [lilbordyyy](https://github.com/lilbordyyy)** · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE) · [Support via Finance HQ](https://lilbordyyy.github.io/Finance-HQ/)
 
-MIT — see [LICENSE](LICENSE).
+<sub>Built and tested with help from Google Antigravity.</sub>
+
+</div>
