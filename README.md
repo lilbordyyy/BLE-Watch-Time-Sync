@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Python%203.12%2B-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync#quick-start)
 [![License](https://img.shields.io/badge/License-MIT-161B22?style=flat-square&labelColor=0D1117)](LICENSE)
 
-<p><a href="#quick-start">Quick Start</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases">Releases</a></p>
+<p><a href="#quick-start">Quick Start</a> · <a href="#faq">FAQ</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases">Releases</a></p>
 
 <img src="docs/hero-preview.svg" width="860" alt="BLE-Watch-Time-Sync supported protocols and offline CLI preview">
 
@@ -37,6 +37,27 @@
 See `docs/protocols/` for clean-room protocol tables.
 
 ## Guides
+
+<a id="faq"></a>
+<details>
+<summary><strong>FAQ</strong></summary>
+
+**What does Watch TimeSync do?**
+It sets the time on supported Bluetooth smartwatches directly from your Android phone without installing the watch brand's companion app.
+
+**Does it track my health data or connect to the internet?**
+No. The app has zero `INTERNET` permission (verified automatically on every build) and only syncs the clock.
+
+**Why does Android ask me to allow installing unknown apps?**
+Because you download the APK directly from GitHub Releases instead of Google Play. Android always asks for confirmation before installing APKs outside the Play Store.
+
+**Will it work with any smartwatch?**
+It works with standard Bluetooth Current Time Service (`0x1805`) watches, plus tested Kospet Tank T2 and SM Fit DOM 3 watches. Unsupported models marked `pending` are blocked from accidental writes.
+
+**How do I remove it?**
+Uninstall `Watch TimeSync` like any normal Android app. It leaves no cloud account or background service behind.
+
+</details>
 
 <details>
 <summary><strong>Python CLI PoC</strong></summary>
