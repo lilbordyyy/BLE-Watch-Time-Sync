@@ -27,7 +27,9 @@ import io.github.lilbordyyy.watchtimesync.ble.SyncState
 import io.github.lilbordyyy.watchtimesync.data.WatchStore
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.ui.MainScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
@@ -51,7 +53,12 @@ class MainActivity : ComponentActivity() {
         bleManager = BleManager(applicationContext)
         watchStore = WatchStore(applicationContext)
         hasPermissions = checkBlePermissions()
-        savedWatches = watchStore.loadWatches()
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) { watchStore.loadWatches() }
+            if (savedWatches.isEmpty()) {
+                savedWatches = loaded
+            }
+        }
 
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()

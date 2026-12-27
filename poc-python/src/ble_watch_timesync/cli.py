@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import math
 import os
@@ -14,11 +13,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from bleak import BleakClient, BleakError, BleakScanner
-
 from ble_watch_timesync.drivers import get_driver, list_drivers, match_drivers
 from ble_watch_timesync.drivers.sm_fit_dom3 import SmFitDom3Driver
-from ble_watch_timesync.snoop import WRITE_OPCODES, parse_btsnoop_file
 
 
 def _parse_hex_handle(value: str) -> int:
@@ -62,6 +58,8 @@ def _atomic_write_text(dest: Path, text: str) -> None:
 
 
 async def _cmd_scan(timeout: float) -> int:
+    from bleak import BleakError, BleakScanner
+
     try:
         discovered = await BleakScanner.discover(timeout=timeout, return_adv=True)
     except (BleakError, OSError) as exc:
@@ -95,6 +93,8 @@ async def _cmd_inspect(
     json_out: Path | None,
     include_address: bool,
 ) -> int:
+    from bleak import BleakClient, BleakError
+
     services_export: list[dict[str, Any]] = []
     try:
         async with BleakClient(address, timeout=timeout) as client:
@@ -159,6 +159,8 @@ def _cmd_parse_snoop(
     handle_str: str | None,
     limit: int,
 ) -> int:
+    from ble_watch_timesync.snoop import WRITE_OPCODES, parse_btsnoop_file
+
     target_handle: int | None = None
     if handle_str is not None:
         try:
@@ -194,6 +196,28 @@ def _cmd_parse_snoop(
     return 0
 
 
+def _cmd_sync_dry_run(driver_id: str) -> int:
+    try:
+        driver = get_driver(driver_id)
+    except KeyError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    now = datetime.now().astimezone()
+    print(f"driver: {driver.id}")
+    print(f"timestamp: {now.isoformat()}")
+    build_multi = getattr(driver, "build_sync_packets", None)
+    if callable(build_multi):
+        packets = build_multi(now)
+        for idx, pkt in enumerate(packets, start=1):
+            print(f"packet {idx}: {pkt.hex()}")
+        print(f"payload: {packets[-1].hex()}")
+    else:
+        payload = driver.encode_time_payload(now)
+        print(f"payload: {payload.hex()}")
+    return 0
+
+
 async def _cmd_sync(
     driver_id: str,
     address: str,
@@ -201,26 +225,16 @@ async def _cmd_sync(
     dry_run: bool,
     session_id: int | None = None,
 ) -> int:
+    if dry_run:
+        return _cmd_sync_dry_run(driver_id)
+
+    from bleak import BleakClient, BleakError
+
     try:
         driver = get_driver(driver_id)
     except KeyError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-
-    if dry_run:
-        now = datetime.now().astimezone()
-        print(f"driver: {driver.id}")
-        print(f"timestamp: {now.isoformat()}")
-        build_multi = getattr(driver, "build_sync_packets", None)
-        if callable(build_multi):
-            packets = build_multi(now)
-            for idx, pkt in enumerate(packets, start=1):
-                print(f"packet {idx}: {pkt.hex()}")
-            print(f"payload: {packets[-1].hex()}")
-        else:
-            payload = driver.encode_time_payload(now)
-            print(f"payload: {payload.hex()}")
-        return 0
 
     try:
         async with BleakClient(address, timeout=timeout) as client:
@@ -339,8 +353,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "scan":
+        import asyncio
+
         return asyncio.run(_cmd_scan(timeout=args.timeout))
     if args.command == "inspect":
+        import asyncio
+
         return asyncio.run(
             _cmd_inspect(
                 address=args.address,
@@ -357,12 +375,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             limit=args.limit,
         )
     if args.command == "sync":
+        if args.dry_run:
+            return _cmd_sync_dry_run(driver_id=args.driver)
+
+        import asyncio
+
         return asyncio.run(
             _cmd_sync(
                 driver_id=args.driver,
                 address=args.address,
                 timeout=args.timeout,
-                dry_run=args.dry_run,
+                dry_run=False,
                 session_id=args.session_id,
             )
         )
