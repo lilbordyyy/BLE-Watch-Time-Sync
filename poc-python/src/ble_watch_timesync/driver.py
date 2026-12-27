@@ -5,8 +5,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-from bleak import BleakClient
+if TYPE_CHECKING:
+    from bleak import BleakClient
 
 
 def require_aware_datetime(dt: datetime) -> None:

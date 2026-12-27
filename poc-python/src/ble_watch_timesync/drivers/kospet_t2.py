@@ -5,10 +5,12 @@ from __future__ import annotations
 import struct
 from collections.abc import Sequence
 from datetime import datetime
-
-from bleak import BleakClient
+from typing import TYPE_CHECKING
 
 from ble_watch_timesync.driver import WatchDriver, require_aware_datetime
+
+if TYPE_CHECKING:
+    from bleak import BleakClient
 
 _CMD_SET_TIME = 0xA3
 

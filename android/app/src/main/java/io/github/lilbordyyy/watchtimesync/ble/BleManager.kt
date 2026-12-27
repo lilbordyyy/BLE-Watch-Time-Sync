@@ -41,7 +41,9 @@ class BleManager(private val context: Context) {
     private val bluetoothAdapter: BluetoothAdapter?
         get() = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
-    private val sessionPrefs = context.getSharedPreferences(SESSION_PREFS_NAME, Context.MODE_PRIVATE)
+    private val sessionPrefs by lazy {
+        context.getSharedPreferences(SESSION_PREFS_NAME, Context.MODE_PRIVATE)
+    }
     private val commandQueue = BleCommandQueue(pacingDelayMs = 60L, commandTimeoutMs = 5_000L)
     private val operationMutex = Mutex()
 

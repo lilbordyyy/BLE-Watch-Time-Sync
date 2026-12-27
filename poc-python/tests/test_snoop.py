@@ -278,7 +278,7 @@ def test_inline_handle_filter_and_early_limit_stop(tmp_path: Path) -> None:
     assert [pkt.payload for pkt in by_zip] == [b"\x01", b"\x03"]
 
     stream = io.BytesIO(data)
-    streamed = parse_btsnoop_stream(stream, handle=0x001A, limit=1)
+    streamed = parse_btsnoop_stream(stream, handle=0x001A, limit=1, chunk_size=64)
     assert len(streamed) == 1
     assert stream.tell() < len(data) - len(truncated_tail)
 
@@ -302,3 +302,58 @@ def test_cli_rejects_nan_and_inf_timeout(tmp_path: Path) -> None:
         main(["scan", "--timeout", "nan"])
     with pytest.raises(SystemExit):
         main(["scan", "--timeout", "inf"])
+
+
+def test_empty_log_file_raises_value_error(tmp_path: Path) -> None:
+    empty_log = tmp_path / "empty.log"
+    empty_log.write_bytes(b"")
+    with pytest.raises(ValueError, match="Invalid BTSnoop header"):
+        parse_btsnoop_file(empty_log)
+
+
+def test_stream_chunk_boundaries_match_bytes() -> None:
+    ts = datetime(2026, 9, 3, 10, 0, 0, tzinfo=UTC)
+    data = b"".join(
+        [
+            _build_header(DATALINK_H4),
+            _build_record(_build_att_acl_frame(0x12, 0x001A, b"\x01\x02\x03"), flags=0, ts=ts),
+            _build_record(_build_att_acl_frame(0x1B, 0x002B, b"\x04\x05"), flags=1, ts=ts),
+            _build_record(_build_att_acl_frame(0x52, 0x003C, b"\x06" * 40), flags=0, ts=ts),
+        ]
+    )
+    expected = parse_btsnoop_bytes(data)
+    actual = parse_btsnoop_stream(io.BytesIO(data), chunk_size=17)
+    assert actual == expected
+
+
+def test_cli_non_ble_commands_do_not_import_bleak(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    log_file = tmp_path / "btsnoop_hci.log"
+    log_file.write_bytes(_build_header(DATALINK_H4))
+
+    commands = [
+        ["--help"],
+        ["sync", "--driver", "cts", "--address", "00:00:00:00:00:00", "--dry-run"],
+        ["parse-snoop", str(log_file)],
+    ]
+    probe = (
+        "import sys; "
+        "from ble_watch_timesync.cli import main; "
+        "rc = 0\n"
+        "try:\n"
+        "    rc = main(sys.argv[1:])\n"
+        "except SystemExit as exc:\n"
+        "    rc = int(exc.code or 0)\n"
+        "assert 'bleak' not in sys.modules, 'bleak was imported unnecessarily'\n"
+        "raise SystemExit(rc)"
+    )
+    for argv in commands:
+        result = subprocess.run(
+            [sys.executable, "-c", probe, *argv],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, f"argv={argv} stderr={result.stderr}"

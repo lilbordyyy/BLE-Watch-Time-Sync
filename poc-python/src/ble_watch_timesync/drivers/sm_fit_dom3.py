@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 import secrets
 import struct
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-
-from bleak import BleakClient
+from typing import TYPE_CHECKING
 
 from ble_watch_timesync.driver import WatchDriver, require_aware_datetime
+
+if TYPE_CHECKING:
+    import asyncio
+
+    from bleak import BleakClient
 
 _MAGIC = 0xAB
 _HEADER_VERSION = 0x01
@@ -185,6 +188,8 @@ class SmFitDom3Driver(WatchDriver):
         expected_key: int,
         timeout: float,
     ) -> SmaFrame | None:
+        import asyncio
+
         while not queue.empty():
             queue.get_nowait()
 
@@ -212,6 +217,8 @@ class SmFitDom3Driver(WatchDriver):
         identity_timeout: float = 20.0,
     ) -> bytes:
         """Enable notifications, complete SESSION/IDENTITY handshake, then sync TZ + TIME."""
+        import asyncio
+
         queue: asyncio.Queue[bytes] = asyncio.Queue()
 
         def _on_notify(_handle: object, data: bytearray) -> None:
