@@ -21,10 +21,10 @@ import io.github.lilbordyyy.watchtimesync.driver.WatchDriver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZonedDateTime
 import java.util.UUID
@@ -138,13 +138,7 @@ class BleManager(private val context: Context) {
                         ?.characteristics
                         ?.firstOrNull { it.uuid == BATTERY_LEVEL_CHAR_UUID }
                     val batteryPercent = if (batteryChar != null) {
-                        try {
-                            session.readCharacteristic(batteryChar)?.firstOrNull()?.toInt()?.and(0xFF)
-                        } catch (exc: CancellationException) {
-                            throw exc
-                        } catch (_: Exception) {
-                            null
-                        }
+                        readOptionalBatteryPercent { session.readCharacteristic(batteryChar) }
                     } else {
                         null
                     }
@@ -282,7 +276,7 @@ class BleManager(private val context: Context) {
         session.attach(gatt)
 
         return try {
-            withTimeout(12_000L) { session.connected.await() }
+            awaitWithTimeout(12_000L, "GATT connection timed out") { session.connected.await() }
             runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
             if (requestMtu) {
                 session.requestMtuAwait(247, timeoutMs = 1_500L)
@@ -475,7 +469,7 @@ class BleManager(private val context: Context) {
             if (!gatt.discoverServices()) {
                 throw IllegalStateException("discoverServices() returned false")
             }
-            return withTimeout(10_000L) { deferred.await() }
+            return awaitWithTimeout(10_000L, "Service discovery timed out") { deferred.await() }
         }
 
         suspend fun enableNotifications(char: BluetoothGattCharacteristic) {
@@ -500,7 +494,9 @@ class BleManager(private val context: Context) {
             if (!started) {
                 throw IllegalStateException("writeDescriptor() failed to start for ${char.uuid}")
             }
-            val status = withTimeout(5_000L) { deferred.await() }
+            val status = awaitWithTimeout(5_000L, "CCCD write timed out for ${char.uuid}") {
+                deferred.await()
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 throw IllegalStateException("CCCD write failed (status=$status) for ${char.uuid}")
             }
@@ -511,7 +507,7 @@ class BleManager(private val context: Context) {
             val deferred = CompletableDeferred<ByteArray?>()
             readDeferred = deferred
             if (!gatt.readCharacteristic(char)) return null
-            return withTimeout(5_000L) { deferred.await() }
+            return withTimeoutOrNull(5_000L) { deferred.await() }
         }
 
         suspend fun writeCharacteristic(
@@ -541,7 +537,9 @@ class BleManager(private val context: Context) {
             if (!started) {
                 throw IllegalStateException("writeCharacteristic() failed to start for ${char.uuid}")
             }
-            val status = withTimeout(5_000L) { deferred.await() }
+            val status = awaitWithTimeout(5_000L, "GATT write timed out for ${char.uuid}") {
+                deferred.await()
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 throw IllegalStateException("GATT write failed (status=$status) for ${char.uuid}")
             }
@@ -551,6 +549,29 @@ class BleManager(private val context: Context) {
     companion object {
         private const val SESSION_PREFS_NAME = "sm_fit_sessions"
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        internal suspend fun <T : Any> awaitWithTimeout(
+            timeoutMs: Long,
+            timeoutMessage: String,
+            block: suspend () -> T,
+        ): T {
+            return withTimeoutOrNull(timeoutMs) { block() }
+                ?: throw IllegalStateException(timeoutMessage)
+        }
+
+        internal suspend fun readOptionalBatteryPercent(
+            readBytes: suspend () -> ByteArray?,
+        ): Int? {
+            return try {
+                readBytes()?.firstOrNull()?.toInt()?.and(0xFF)
+            } catch (_: TimeoutCancellationException) {
+                null
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (_: Exception) {
+                null
+            }
+        }
 
         internal fun mergeScanResult(
             existing: ScanResultItem?,
