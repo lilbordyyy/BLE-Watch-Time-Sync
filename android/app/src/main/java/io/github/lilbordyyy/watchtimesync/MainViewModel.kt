@@ -1,0 +1,259 @@
+package io.github.lilbordyyy.watchtimesync
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import io.github.lilbordyyy.watchtimesync.ble.BleManager
+import io.github.lilbordyyy.watchtimesync.ble.GattInspectionReport
+import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
+import io.github.lilbordyyy.watchtimesync.ble.ScanResultItem
+import io.github.lilbordyyy.watchtimesync.ble.SyncState
+import io.github.lilbordyyy.watchtimesync.data.WatchStore
+import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
+import io.github.lilbordyyy.watchtimesync.driver.WatchDriver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+data class MainUiState(
+    val syncState: SyncState = SyncState.Idle,
+    val savedWatches: List<SavedWatch> = emptyList(),
+    val scanResults: List<ScanResultItem> = emptyList(),
+    val inspectionReport: GattInspectionReport? = null,
+)
+
+internal interface WatchBleClient {
+    fun isBluetoothReady(): Boolean
+    fun isLocationReadyForScan(): Boolean
+    fun clearSession(address: String)
+    suspend fun scanDevices(onResult: (List<ScanResultItem>) -> Unit): List<ScanResultItem>
+    suspend fun inspectDevice(address: String, fallbackName: String): GattInspectionReport
+    suspend fun syncTime(address: String, driver: WatchDriver): ZonedDateTime
+}
+
+internal interface WatchRepository {
+    fun loadWatches(): List<SavedWatch>
+    fun upsertWatch(watch: SavedWatch): List<SavedWatch>
+    fun removeWatch(address: String): List<SavedWatch>
+    fun markSynced(address: String, timestampIso: String): List<SavedWatch>
+}
+
+private class BleManagerClient(private val bleManager: BleManager) : WatchBleClient {
+    override fun isBluetoothReady(): Boolean = bleManager.isBluetoothReady()
+
+    override fun isLocationReadyForScan(): Boolean = bleManager.isLocationReadyForScan()
+
+    override fun clearSession(address: String) = bleManager.clearSession(address)
+
+    override suspend fun scanDevices(
+        onResult: (List<ScanResultItem>) -> Unit,
+    ): List<ScanResultItem> = bleManager.scanDevices(onResult = onResult)
+
+    override suspend fun inspectDevice(
+        address: String,
+        fallbackName: String,
+    ): GattInspectionReport = bleManager.inspectDevice(address, fallbackName)
+
+    override suspend fun syncTime(
+        address: String,
+        driver: WatchDriver,
+    ): ZonedDateTime = bleManager.syncTime(address, driver)
+}
+
+private class WatchStoreRepository(private val watchStore: WatchStore) : WatchRepository {
+    override fun loadWatches(): List<SavedWatch> = watchStore.loadWatches()
+
+    override fun upsertWatch(watch: SavedWatch): List<SavedWatch> = watchStore.upsertWatch(watch)
+
+    override fun removeWatch(address: String): List<SavedWatch> = watchStore.removeWatch(address)
+
+    override fun markSynced(address: String, timestampIso: String): List<SavedWatch> =
+        watchStore.markSynced(address, timestampIso)
+}
+
+/**
+ * Retains BleManager, WatchStore, active BLE coroutines, and UI state across
+ * Activity configuration changes so rotations never abort in-flight operations
+ * or drop GATT inspection reports.
+ */
+class MainViewModel internal constructor(
+    private val bleClient: WatchBleClient,
+    private val watchRepository: WatchRepository,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val driverLookup: (String) -> WatchDriver? = DriverRegistry::findById,
+) : ViewModel() {
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private val storeMutex = Mutex()
+    private var activeBleJob: Job? = null
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    init {
+        scope.launch {
+            runStoreUpdate { watchRepository.loadWatches() }
+        }
+    }
+
+    fun startScan() {
+        if (activeBleJob?.isActive == true) return
+        if (!bleClient.isBluetoothReady()) {
+            _uiState.update { it.copy(syncState = SyncState.Error("Enable Bluetooth first")) }
+            return
+        }
+        if (!bleClient.isLocationReadyForScan()) {
+            _uiState.update {
+                it.copy(syncState = SyncState.Error("Enable Location Services for BLE scan (Android 10-11)"))
+            }
+            return
+        }
+        _uiState.update { it.copy(syncState = SyncState.Scanning) }
+        activeBleJob = scope.launch {
+            try {
+                val results = bleClient.scanDevices { live ->
+                    _uiState.update { it.copy(scanResults = live) }
+                }
+                _uiState.update { it.copy(scanResults = results, syncState = SyncState.Idle) }
+            } catch (exc: TimeoutCancellationException) {
+                _uiState.update { it.copy(syncState = SyncState.Error(exc.message ?: "Scan timed out")) }
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (exc: Exception) {
+                _uiState.update { it.copy(syncState = SyncState.Error(exc.message ?: "Scan failed")) }
+            }
+        }
+    }
+
+    fun syncWatch(watch: SavedWatch) {
+        if (activeBleJob?.isActive == true) return
+        if (!bleClient.isBluetoothReady()) {
+            _uiState.update { it.copy(syncState = SyncState.Error("Enable Bluetooth first")) }
+            return
+        }
+        val driver = watch.driverId?.let { driverLookup(it) }
+        if (driver == null) {
+            _uiState.update { it.copy(syncState = SyncState.Error("Unsupported watch driver")) }
+            return
+        }
+        if (!driver.canWriteSafely()) {
+            _uiState.update { it.copy(syncState = SyncState.Error("Protocol pending capture")) }
+            return
+        }
+        _uiState.update { it.copy(syncState = SyncState.Connecting(watch.name)) }
+        activeBleJob = scope.launch {
+            try {
+                val syncedAt = bleClient.syncTime(watch.address, driver)
+                val ts = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                runStoreUpdate { watchRepository.markSynced(watch.address, ts) }
+                _uiState.update { it.copy(syncState = SyncState.Synced(watch.name, ts)) }
+            } catch (exc: TimeoutCancellationException) {
+                _uiState.update { it.copy(syncState = SyncState.Error(exc.message ?: "Sync timed out")) }
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (exc: Exception) {
+                _uiState.update { it.copy(syncState = SyncState.Error(exc.message ?: "Sync failed")) }
+            }
+        }
+    }
+
+    fun inspectWatch(watch: SavedWatch) {
+        if (activeBleJob?.isActive == true) return
+        if (!bleClient.isBluetoothReady()) {
+            _uiState.update { it.copy(syncState = SyncState.Error("Enable Bluetooth first")) }
+            return
+        }
+        _uiState.update { it.copy(syncState = SyncState.Connecting(watch.name)) }
+        activeBleJob = scope.launch {
+            try {
+                val report = bleClient.inspectDevice(watch.address, watch.name)
+                _uiState.update {
+                    it.copy(
+                        inspectionReport = report,
+                        syncState = SyncState.Inspected(watch.name),
+                    )
+                }
+            } catch (exc: TimeoutCancellationException) {
+                _uiState.update { it.copy(syncState = SyncState.Error(exc.message ?: "Inspect timed out")) }
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (exc: Exception) {
+                _uiState.update { it.copy(syncState = SyncState.Error(exc.message ?: "Inspect failed")) }
+            }
+        }
+    }
+
+    fun saveDevice(item: ScanResultItem) {
+        val watch = SavedWatch(
+            address = item.address,
+            name = item.name,
+            driverId = item.matchedDriverId,
+        )
+        scope.launch {
+            runStoreUpdate { watchRepository.upsertWatch(watch) }
+        }
+    }
+
+    fun removeWatch(watch: SavedWatch) {
+        if (activeBleJob?.isActive == true) return
+        scope.launch {
+            runStoreUpdate {
+                bleClient.clearSession(watch.address)
+                watchRepository.removeWatch(watch.address)
+            }
+        }
+    }
+
+    fun notifyReportCopied() {
+        _uiState.update { it.copy(syncState = SyncState.Info("Copied GATT report")) }
+    }
+
+    fun dismissInspectionReport() {
+        _uiState.update { it.copy(inspectionReport = null) }
+    }
+
+    override fun onCleared() {
+        scope.cancel()
+        super.onCleared()
+    }
+
+    internal fun clearForTest() {
+        onCleared()
+    }
+
+    private suspend fun runStoreUpdate(block: () -> List<SavedWatch>) {
+        storeMutex.withLock {
+            val updated = withContext(ioDispatcher) { block() }
+            _uiState.update { it.copy(savedWatches = updated) }
+        }
+    }
+
+    class Factory(private val appContext: Context) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            if (modelClass.isAssignableFrom(MainViewModel::class.java)) {
+                val context = appContext.applicationContext
+                return MainViewModel(
+                    bleClient = BleManagerClient(BleManager(context)),
+                    watchRepository = WatchStoreRepository(WatchStore(context)),
+                ) as T
+            }
+            throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+        }
+    }
+}
