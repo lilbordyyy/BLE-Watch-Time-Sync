@@ -185,8 +185,15 @@ class MainActivity : ComponentActivity() {
         syncState = SyncState.Connecting(watch.name)
         lifecycleScope.launch {
             try {
-                inspectionReport = bleManager.inspectDevice(watch.address, watch.name)
-                syncState = SyncState.Inspected(watch.name)
+                val report = bleManager.inspectDevice(watch.address, watch.name)
+                val updatedWatch = DriverRegistry.resolveSavedWatchFromInspection(watch, report)
+                if (updatedWatch != null) {
+                    savedWatches = withContext(Dispatchers.IO) {
+                        watchStore.upsertWatch(updatedWatch)
+                    }
+                }
+                inspectionReport = report
+                syncState = SyncState.Inspected(updatedWatch?.name ?: watch.name)
             } catch (exc: TimeoutCancellationException) {
                 syncState = SyncState.Error(exc.message ?: "Inspect timed out")
             } catch (exc: CancellationException) {
