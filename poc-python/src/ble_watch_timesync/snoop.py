@@ -6,6 +6,7 @@ import fnmatch
 import mmap
 import struct
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,7 +37,8 @@ WRITE_OPCODES: set[int] = {0x12, 0x52}
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _FILE_HEADER_STRUCT = struct.Struct(">8sII")
 _RECORD_HEADER_STRUCT = struct.Struct(">IIIIQ")
-_ACL_L2CAP_STRUCT = struct.Struct("<HHHH")
+_ACL_HEADER_STRUCT = struct.Struct("<HH")
+_L2CAP_HEADER_STRUCT = struct.Struct("<HH")
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,157 @@ def _validate_header(header: bytes | memoryview) -> int:
     return datalink
 
 
+class _PendingAttPdu:
+    """In-flight multi-fragment L2CAP ATT PDU awaiting ACL continuation packets."""
+
+    __slots__ = ("expected_len", "buf")
+
+    def __init__(self, expected_len: int, initial_chunk: memoryview) -> None:
+        self.expected_len = expected_len
+        self.buf = bytearray(initial_chunk)
+
+
+class _AttRecordDecoder:
+    """Shared HCI ACL/L2CAP/ATT record decoder with per-(conn_handle, direction) reassembly."""
+
+    __slots__ = (
+        "_is_h4",
+        "_wanted_opcodes",
+        "_handle",
+        "_max_pdu_bytes",
+        "_pending",
+    )
+
+    def __init__(
+        self,
+        *,
+        is_h4: bool,
+        wanted_opcodes: set[int],
+        handle: int | None,
+        max_pdu_bytes: int | None = None,
+    ) -> None:
+        self._is_h4 = is_h4
+        self._wanted_opcodes = wanted_opcodes
+        self._handle = handle
+        self._max_pdu_bytes = (
+            MAX_RECORD_FRAME_BYTES if max_pdu_bytes is None else max_pdu_bytes
+        )
+        self._pending: dict[tuple[int, Literal["TX", "RX"]], _PendingAttPdu] = {}
+
+    def _build_packet(
+        self,
+        att_pdu: memoryview | bytearray,
+        *,
+        record_index: int,
+        ts_us: int,
+        direction: Literal["TX", "RX"],
+    ) -> AttPacket | None:
+        if len(att_pdu) < 3:
+            return None
+        opcode = att_pdu[0]
+        if opcode not in self._wanted_opcodes:
+            return None
+        pkt_handle = att_pdu[1] | (att_pdu[2] << 8)
+        if self._handle is not None and pkt_handle != self._handle:
+            return None
+        return AttPacket(
+            index=record_index,
+            timestamp=_btsnoop_timestamp(ts_us),
+            direction=direction,
+            opcode=opcode,
+            opcode_name=ATT_OPCODES.get(opcode, f"0x{opcode:02x}"),
+            handle=pkt_handle,
+            payload=bytes(att_pdu[3:]),
+        )
+
+    def feed(
+        self,
+        mv: memoryview,
+        frame_start: int,
+        incl_len: int,
+        flags: int,
+        ts_us: int,
+        record_index: int,
+    ) -> AttPacket | None:
+        if self._is_h4:
+            if incl_len < 5 or mv[frame_start] != HCI_ACL_INDICATOR:
+                return None
+            acl_start = frame_start + 1
+            acl_avail = incl_len - 1
+        else:
+            # Datalink 1001 (H1): bit 1 marks command/event vs data packet.
+            if (flags & 0x02) != 0 or incl_len < 4:
+                return None
+            acl_start = frame_start
+            acl_avail = incl_len
+
+        handle_flags, acl_len = _ACL_HEADER_STRUCT.unpack_from(mv, acl_start)
+        acl_payload_avail = acl_avail - 4
+        acl_payload_len = acl_len if acl_len < acl_payload_avail else acl_payload_avail
+        acl_payload_start = acl_start + 4
+
+        conn_handle = handle_flags & 0x0FFF
+        pb_flag = (handle_flags >> 12) & 0x03
+        direction: Literal["TX", "RX"] = "TX" if (flags & 0x01) == 0 else "RX"
+        key = (conn_handle, direction)
+
+        if pb_flag == ACL_PB_CONTINUATION:
+            pending = self._pending.get(key)
+            if pending is None or acl_payload_len <= 0:
+                return None
+            new_len = len(pending.buf) + acl_payload_len
+            if new_len > pending.expected_len or new_len > self._max_pdu_bytes:
+                del self._pending[key]
+                return None
+            pending.buf.extend(mv[acl_payload_start : acl_payload_start + acl_payload_len])
+            if len(pending.buf) < pending.expected_len:
+                return None
+            del self._pending[key]
+            return self._build_packet(
+                pending.buf,
+                record_index=record_index,
+                ts_us=ts_us,
+                direction=direction,
+            )
+
+        # Any start packet resets stale incomplete reassembly on the same link+direction.
+        if self._pending:
+            self._pending.pop(key, None)
+
+        if acl_payload_len < 4:
+            return None
+
+        l2cap_len, cid = _L2CAP_HEADER_STRUCT.unpack_from(mv, acl_payload_start)
+        if cid != ATT_CID or l2cap_len < 3 or l2cap_len > self._max_pdu_bytes:
+            return None
+
+        att_start = acl_payload_start + 4
+        first_chunk_len = acl_payload_len - 4
+
+        if first_chunk_len >= l2cap_len:
+            # Fast path: complete ATT PDU in a single ACL frame (zero-copy slice).
+            return self._build_packet(
+                mv[att_start : att_start + l2cap_len],
+                record_index=record_index,
+                ts_us=ts_us,
+                direction=direction,
+            )
+
+        # Multi-fragment ATT PDU: reject early when opcode/handle are already present.
+        if first_chunk_len >= 1 and mv[att_start] not in self._wanted_opcodes:
+            return None
+        if first_chunk_len >= 3 and self._handle is not None:
+            pkt_handle = mv[att_start + 1] | (mv[att_start + 2] << 8)
+            if pkt_handle != self._handle:
+                return None
+
+        self._pending[key] = _PendingAttPdu(
+            expected_len=l2cap_len,
+            initial_chunk=mv[att_start : att_start + first_chunk_len],
+        )
+        return None
+
+
 def parse_btsnoop_bytes(
     data: bytes | bytearray | memoryview,
     opcodes: set[int] | None = None,
@@ -88,13 +241,15 @@ def parse_btsnoop_bytes(
     packets: list[AttPacket] = []
 
     unpack_record = _RECORD_HEADER_STRUCT.unpack_from
-    unpack_acl_l2cap = _ACL_L2CAP_STRUCT.unpack_from
     rec_hdr_size = _RECORD_HEADER_STRUCT.size
-    att_opcodes = ATT_OPCODES
 
     with memoryview(data) as mv:
         datalink = _validate_header(mv)
-        is_h4 = datalink == DATALINK_H4
+        decoder = _AttRecordDecoder(
+            is_h4=datalink == DATALINK_H4,
+            wanted_opcodes=wanted_opcodes,
+            handle=handle,
+        )
         offset = _FILE_HEADER_STRUCT.size
         data_len = len(mv)
         record_index = 0
@@ -117,54 +272,11 @@ def parse_btsnoop_bytes(
             frame_start = offset
             offset = frame_end
 
-            if is_h4:
-                if incl_len < 12 or mv[frame_start] != HCI_ACL_INDICATOR:
-                    continue
-                acl_start = frame_start + 1
-                acl_avail = incl_len - 1
-            else:
-                # Datalink 1001 (H1): bit 1 marks command/event vs data packet.
-                if (flags & 0x02) != 0 or incl_len < 11:
-                    continue
-                acl_start = frame_start
-                acl_avail = incl_len
-
-            handle_flags, acl_len, l2cap_len, cid = unpack_acl_l2cap(mv, acl_start)
-            if cid != ATT_CID or ((handle_flags >> 12) & 0x03) == ACL_PB_CONTINUATION:
-                continue
-
-            l2cap_avail = acl_len if acl_len < acl_avail - 4 else acl_avail - 4
-            if l2cap_avail < 4:
-                continue
-
-            att_avail = l2cap_len if l2cap_len < l2cap_avail - 4 else l2cap_avail - 4
-            if att_avail < 3:
-                continue
-
-            att_start = acl_start + 8
-            opcode = mv[att_start]
-            if opcode not in wanted_opcodes:
-                continue
-
-            pkt_handle = mv[att_start + 1] | (mv[att_start + 2] << 8)
-            if handle is not None and pkt_handle != handle:
-                continue
-
-            payload = bytes(mv[att_start + 3 : att_start + att_avail])
-            direction: Literal["TX", "RX"] = "TX" if (flags & 0x01) == 0 else "RX"
-            packets.append(
-                AttPacket(
-                    index=record_index,
-                    timestamp=_btsnoop_timestamp(ts_us),
-                    direction=direction,
-                    opcode=opcode,
-                    opcode_name=att_opcodes.get(opcode, f"0x{opcode:02x}"),
-                    handle=pkt_handle,
-                    payload=payload,
-                )
-            )
-            if limit > 0 and len(packets) >= limit:
-                break
+            pkt = decoder.feed(mv, frame_start, incl_len, flags, ts_us, record_index)
+            if pkt is not None:
+                packets.append(pkt)
+                if limit > 0 and len(packets) >= limit:
+                    break
 
     return packets
 
@@ -186,10 +298,8 @@ def parse_btsnoop_stream(
     packets: list[AttPacket] = []
 
     unpack_record = _RECORD_HEADER_STRUCT.unpack_from
-    unpack_acl_l2cap = _ACL_L2CAP_STRUCT.unpack_from
     file_hdr_size = _FILE_HEADER_STRUCT.size
     rec_hdr_size = _RECORD_HEADER_STRUCT.size
-    att_opcodes = ATT_OPCODES
 
     buf = bytearray()
     pos = 0
@@ -229,7 +339,11 @@ def parse_btsnoop_stream(
     with memoryview(buf) as mv:
         datalink = _validate_header(mv[pos : pos + file_hdr_size])
     pos += file_hdr_size
-    is_h4 = datalink == DATALINK_H4
+    decoder = _AttRecordDecoder(
+        is_h4=datalink == DATALINK_H4,
+        wanted_opcodes=wanted_opcodes,
+        handle=handle,
+    )
     record_index = 0
 
     while True:
@@ -258,54 +372,12 @@ def parse_btsnoop_stream(
                 pos += needed_total
                 record_index += 1
 
-                if is_h4:
-                    if incl_len < 12 or mv[frame_start] != HCI_ACL_INDICATOR:
-                        continue
-                    acl_start = frame_start + 1
-                    acl_avail = incl_len - 1
-                else:
-                    if (flags & 0x02) != 0 or incl_len < 11:
-                        continue
-                    acl_start = frame_start
-                    acl_avail = incl_len
-
-                handle_flags, acl_len, l2cap_len, cid = unpack_acl_l2cap(mv, acl_start)
-                if cid != ATT_CID or ((handle_flags >> 12) & 0x03) == ACL_PB_CONTINUATION:
-                    continue
-
-                l2cap_avail = acl_len if acl_len < acl_avail - 4 else acl_avail - 4
-                if l2cap_avail < 4:
-                    continue
-
-                att_avail = l2cap_len if l2cap_len < l2cap_avail - 4 else l2cap_avail - 4
-                if att_avail < 3:
-                    continue
-
-                att_start = acl_start + 8
-                opcode = mv[att_start]
-                if opcode not in wanted_opcodes:
-                    continue
-
-                pkt_handle = mv[att_start + 1] | (mv[att_start + 2] << 8)
-                if handle is not None and pkt_handle != handle:
-                    continue
-
-                payload = bytes(mv[att_start + 3 : att_start + att_avail])
-                direction: Literal["TX", "RX"] = "TX" if (flags & 0x01) == 0 else "RX"
-                packets.append(
-                    AttPacket(
-                        index=record_index,
-                        timestamp=_btsnoop_timestamp(ts_us),
-                        direction=direction,
-                        opcode=opcode,
-                        opcode_name=att_opcodes.get(opcode, f"0x{opcode:02x}"),
-                        handle=pkt_handle,
-                        payload=payload,
-                    )
-                )
-                if limit > 0 and len(packets) >= limit:
-                    reached_limit = True
-                    break
+                pkt = decoder.feed(mv, frame_start, incl_len, flags, ts_us, record_index)
+                if pkt is not None:
+                    packets.append(pkt)
+                    if limit > 0 and len(packets) >= limit:
+                        reached_limit = True
+                        break
 
         if reached_limit or not _fill(need_bytes):
             break
@@ -313,15 +385,52 @@ def parse_btsnoop_stream(
     return packets
 
 
-def _select_btsnoop_member(names: list[str]) -> str | None:
-    """Pick the best matching BTSnoop log inside a zip archive."""
-    matches = [name for name in names if fnmatch.fnmatch(name.lower(), "*btsnoop*.log")]
-    if not matches:
+def _member_rank(name: str, file_size: int | None) -> tuple[int, int] | None:
+    """Return priority key (size_tier, name_tier) for a zip member, or None."""
+    if name.endswith("/"):
         return None
-    for name in matches:
-        if Path(name).name.lower() == "btsnoop_hci.log":
-            return name
-    return matches[0]
+    basename = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if basename == "btsnoop_hci.log":
+        name_tier = 0
+    elif basename == "btsnoop_hci.log.last":
+        name_tier = 1
+    elif fnmatch.fnmatch(basename, "*btsnoop*.log*"):
+        name_tier = 2
+    elif fnmatch.fnmatch(basename, "*snoop*.cfa"):
+        name_tier = 3
+    else:
+        return None
+
+    if file_size is None or file_size > _FILE_HEADER_STRUCT.size:
+        size_tier = 0
+    elif file_size == _FILE_HEADER_STRUCT.size:
+        size_tier = 1
+    else:
+        size_tier = 2
+    return (size_tier, name_tier)
+
+
+def _select_btsnoop_member(members: Sequence[str | zipfile.ZipInfo]) -> str | None:
+    """Pick the best matching BTSnoop log inside a zip archive."""
+    best_name: str | None = None
+    best_key: tuple[int, int, int] | None = None
+    for idx, entry in enumerate(members):
+        if isinstance(entry, zipfile.ZipInfo):
+            if entry.is_dir():
+                continue
+            name = entry.filename
+            file_size: int | None = entry.file_size
+        else:
+            name = entry
+            file_size = None
+        rank = _member_rank(name, file_size)
+        if rank is None:
+            continue
+        key = (rank[0], rank[1], idx)
+        if best_key is None or key < best_key:
+            best_key = key
+            best_name = name
+    return best_name
 
 
 def _is_zip_candidate(path: Path) -> bool:
@@ -348,9 +457,11 @@ def parse_btsnoop_file(
     if _is_zip_candidate(path):
         try:
             with zipfile.ZipFile(path, "r") as zf:
-                member = _select_btsnoop_member(zf.namelist())
+                member = _select_btsnoop_member(zf.infolist())
                 if member is None:
-                    raise ValueError(f"No *btsnoop*.log file found in zip archive: {path}")
+                    raise ValueError(
+                        f"No *btsnoop*.log* or *snoop*.cfa file found in zip archive: {path}"
+                    )
                 info = zf.getinfo(member)
                 if info.file_size > max_bytes:
                     raise ValueError(
