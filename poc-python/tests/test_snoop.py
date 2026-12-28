@@ -338,6 +338,7 @@ def test_cli_non_ble_commands_do_not_import_bleak(tmp_path: Path) -> None:
         ["--help"],
         ["sync", "--driver", "cts", "--address", "00:00:00:00:00:00", "--dry-run"],
         ["parse-snoop", str(log_file)],
+        ["analyze-snoop", str(log_file)],
     ]
     probe = (
         "import sys; "
