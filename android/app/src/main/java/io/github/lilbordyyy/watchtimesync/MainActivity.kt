@@ -29,6 +29,7 @@ import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.ui.MainScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.format.DateTimeFormatter
@@ -128,6 +129,10 @@ class MainActivity : ComponentActivity() {
             syncState = SyncState.Error("Enable Bluetooth first")
             return
         }
+        if (!bleManager.isLocationReadyForScan()) {
+            syncState = SyncState.Error("Enable Location Services for BLE scan (Android 10-11)")
+            return
+        }
         syncState = SyncState.Scanning
         lifecycleScope.launch {
             try {
@@ -162,6 +167,8 @@ class MainActivity : ComponentActivity() {
                 val ts = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                 savedWatches = watchStore.markSynced(watch.address, ts)
                 syncState = SyncState.Synced(watch.name, ts)
+            } catch (exc: TimeoutCancellationException) {
+                syncState = SyncState.Error(exc.message ?: "Sync timed out")
             } catch (exc: CancellationException) {
                 throw exc
             } catch (exc: Exception) {
@@ -180,6 +187,8 @@ class MainActivity : ComponentActivity() {
             try {
                 inspectionReport = bleManager.inspectDevice(watch.address, watch.name)
                 syncState = SyncState.Inspected(watch.name)
+            } catch (exc: TimeoutCancellationException) {
+                syncState = SyncState.Error(exc.message ?: "Inspect timed out")
             } catch (exc: CancellationException) {
                 throw exc
             } catch (exc: Exception) {
