@@ -13,7 +13,8 @@ Instructions for Google Jules and other automated coding agents working in this 
 ## Repo Structure
 - `android/` — Kotlin/Gradle Android app
 - `poc-python/` — Python BLE proof of concept and unit tests
-- `docs/protocols/` — BLE watch protocol notes (`ANDROID_SPEC.md`, `PLAN.md`)
+- `docs/` — App spec and plan (`ANDROID_SPEC.md`, `PLAN.md`)
+- `docs/protocols/` — BLE watch protocol tables (`kospet-tank-t2.md`, `swiss-military-dom3.md`)
 
 ## Guardrails
 - **Never add `android.permission.INTERNET`** anywhere (CI fails if it appears in source or merged manifests).

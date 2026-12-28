@@ -27,6 +27,7 @@ import io.github.lilbordyyy.watchtimesync.ble.SyncState
 import io.github.lilbordyyy.watchtimesync.data.WatchStore
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.ui.MainScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -132,6 +133,8 @@ class MainActivity : ComponentActivity() {
             try {
                 scanResults = bleManager.scanDevices { live -> scanResults = live }
                 syncState = SyncState.Idle
+            } catch (exc: CancellationException) {
+                throw exc
             } catch (exc: Exception) {
                 syncState = SyncState.Error(exc.message ?: "Scan failed")
             }
@@ -159,6 +162,8 @@ class MainActivity : ComponentActivity() {
                 val ts = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                 savedWatches = watchStore.markSynced(watch.address, ts)
                 syncState = SyncState.Synced(watch.name, ts)
+            } catch (exc: CancellationException) {
+                throw exc
             } catch (exc: Exception) {
                 syncState = SyncState.Error(exc.message ?: "Sync failed")
             }
@@ -175,6 +180,8 @@ class MainActivity : ComponentActivity() {
             try {
                 inspectionReport = bleManager.inspectDevice(watch.address, watch.name)
                 syncState = SyncState.Inspected(watch.name)
+            } catch (exc: CancellationException) {
+                throw exc
             } catch (exc: Exception) {
                 syncState = SyncState.Error(exc.message ?: "Inspect failed")
             }

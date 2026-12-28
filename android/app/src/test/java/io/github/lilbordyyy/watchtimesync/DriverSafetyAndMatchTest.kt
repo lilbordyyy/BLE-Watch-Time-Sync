@@ -1,5 +1,6 @@
 package io.github.lilbordyyy.watchtimesync
 
+import io.github.lilbordyyy.watchtimesync.ble.BleManager
 import io.github.lilbordyyy.watchtimesync.driver.DriverConfidence
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.driver.GattWriteCommand
@@ -79,5 +80,36 @@ class DriverSafetyAndMatchTest {
 
         assertEquals(0, SmFitDom3Driver().matchScore("Random UART Sensor", listOf(nordicUart)))
         assertEquals(0, KospetT2Driver().matchScore("Random Battery Device", listOf(batteryService)))
+    }
+
+    @Test
+    fun mergeScanResultPreservesNameUnionsUuidsAndKeepsMatch() {
+        val tankUuid = KospetT2Driver.ADVERTISED_SERVICE_UUID
+        val batteryUuid = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
+
+        val first = BleManager.mergeScanResult(
+            existing = null,
+            address = "AA:BB:CC:DD:EE:FF",
+            name = "TANK T2",
+            rssi = -60,
+            uuids = listOf(tankUuid),
+        )
+        assertEquals("TANK T2", first.name)
+        assertEquals(-60, first.rssi)
+        assertEquals(listOf(tankUuid), first.advertisedUuids)
+        assertEquals("kospet_tank_t2", first.matchedDriverId)
+
+        // Follow-up packet omits name and tank UUID, adds battery UUID and updates RSSI.
+        val second = BleManager.mergeScanResult(
+            existing = first,
+            address = "AA:BB:CC:DD:EE:FF",
+            name = "(unnamed)",
+            rssi = -52,
+            uuids = listOf(batteryUuid, tankUuid),
+        )
+        assertEquals("TANK T2", second.name)
+        assertEquals(-52, second.rssi)
+        assertEquals(listOf(tankUuid, batteryUuid), second.advertisedUuids)
+        assertEquals("kospet_tank_t2", second.matchedDriverId)
     }
 }

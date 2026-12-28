@@ -18,6 +18,7 @@ import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.driver.GattWriteCommand
 import io.github.lilbordyyy.watchtimesync.driver.SmFitDom3Driver
 import io.github.lilbordyyy.watchtimesync.driver.WatchDriver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -82,16 +83,9 @@ class BleManager(private val context: Context) {
                     val address = device.address ?: return
                     val name = result.scanRecord?.deviceName ?: device.name ?: "(unnamed)"
                     val uuids = result.scanRecord?.serviceUuids?.map { it.uuid }.orEmpty()
-                    val match = DriverRegistry.bestMatch(name, uuids)
-                    found[address] = ScanResultItem(
-                        address = address,
-                        name = name,
-                        rssi = result.rssi,
-                        advertisedUuids = uuids,
-                        matchedDriverId = match?.id,
-                        matchedDriverName = match?.displayName,
-                        matchedConfidence = match?.confidence,
-                    )
+                    found.compute(address) { _, existing ->
+                        mergeScanResult(existing, address, name, result.rssi, uuids)
+                    }
                     val nowNs = System.nanoTime()
                     val prevNs = lastUiUpdateNs.get()
                     if (prevNs == 0L || nowNs - prevNs >= uiThrottleNs) {
@@ -144,9 +138,13 @@ class BleManager(private val context: Context) {
                         ?.characteristics
                         ?.firstOrNull { it.uuid == BATTERY_LEVEL_CHAR_UUID }
                     val batteryPercent = if (batteryChar != null) {
-                        runCatching {
+                        try {
                             session.readCharacteristic(batteryChar)?.firstOrNull()?.toInt()?.and(0xFF)
-                        }.getOrNull()
+                        } catch (exc: CancellationException) {
+                            throw exc
+                        } catch (_: Exception) {
+                            null
+                        }
                     } else {
                         null
                     }
@@ -264,7 +262,9 @@ class BleManager(private val context: Context) {
             val notifyChar = services
                 .firstOrNull { it.uuid == target.serviceUuid }
                 ?.getCharacteristic(target.characteristicUuid)
-                ?: continue
+                ?: throw IllegalStateException(
+                    "Notify characteristic ${target.characteristicUuid} not found in ${target.serviceUuid}",
+                )
             session.enableNotifications(notifyChar)
         }
     }
@@ -331,7 +331,14 @@ class BleManager(private val context: Context) {
         private var descriptorWriteDeferred: CompletableDeferred<Int>? = null
 
         @Volatile
+        private var disconnectError: IllegalStateException? = null
+
+        @Volatile
         private var mtuDeferred: CompletableDeferred<Int>? = null
+
+        private fun checkConnected() {
+            disconnectError?.let { throw it }
+        }
 
         fun attach(bluetoothGatt: BluetoothGatt) {
             gatt = bluetoothGatt
@@ -341,6 +348,7 @@ class BleManager(private val context: Context) {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     val err = IllegalStateException("GATT error (status=$status, state=$newState)")
+                    disconnectError = err
                     if (!connected.isCompleted) connected.completeExceptionally(err)
                     servicesDeferred?.completeExceptionally(err)
                     readDeferred?.completeExceptionally(err)
@@ -354,6 +362,7 @@ class BleManager(private val context: Context) {
                     connected.complete(Unit)
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     val err = IllegalStateException("Disconnected (status=$status)")
+                    disconnectError = err
                     if (!connected.isCompleted) connected.completeExceptionally(err)
                     servicesDeferred?.completeExceptionally(err)
                     readDeferred?.completeExceptionally(err)
@@ -450,6 +459,7 @@ class BleManager(private val context: Context) {
         }
 
         suspend fun requestMtuAwait(mtu: Int, timeoutMs: Long) {
+            checkConnected()
             val deferred = CompletableDeferred<Int>()
             mtuDeferred = deferred
             if (!runCatching { gatt.requestMtu(mtu) }.getOrDefault(false)) {
@@ -459,6 +469,7 @@ class BleManager(private val context: Context) {
         }
 
         suspend fun discoverServices(): List<android.bluetooth.BluetoothGattService> {
+            checkConnected()
             val deferred = CompletableDeferred<List<android.bluetooth.BluetoothGattService>>()
             servicesDeferred = deferred
             if (!gatt.discoverServices()) {
@@ -468,8 +479,12 @@ class BleManager(private val context: Context) {
         }
 
         suspend fun enableNotifications(char: BluetoothGattCharacteristic) {
-            gatt.setCharacteristicNotification(char, true)
-            val cccd = char.getDescriptor(CCCD_UUID) ?: return
+            checkConnected()
+            if (!gatt.setCharacteristicNotification(char, true)) {
+                throw IllegalStateException("setCharacteristicNotification() returned false for ${char.uuid}")
+            }
+            val cccd = char.getDescriptor(CCCD_UUID)
+                ?: throw IllegalStateException("CCCD descriptor missing for ${char.uuid}")
             val deferred = CompletableDeferred<Int>()
             descriptorWriteDeferred = deferred
             val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -492,6 +507,7 @@ class BleManager(private val context: Context) {
         }
 
         suspend fun readCharacteristic(char: BluetoothGattCharacteristic): ByteArray? {
+            checkConnected()
             val deferred = CompletableDeferred<ByteArray?>()
             readDeferred = deferred
             if (!gatt.readCharacteristic(char)) return null
@@ -503,6 +519,7 @@ class BleManager(private val context: Context) {
             payload: ByteArray,
             withResponse: Boolean,
         ) {
+            checkConnected()
             val writeType = if (withResponse) {
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             } else {
@@ -534,6 +551,35 @@ class BleManager(private val context: Context) {
     companion object {
         private const val SESSION_PREFS_NAME = "sm_fit_sessions"
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        internal fun mergeScanResult(
+            existing: ScanResultItem?,
+            address: String,
+            name: String,
+            rssi: Int,
+            uuids: List<UUID>,
+        ): ScanResultItem {
+            val mergedName = if (name == "(unnamed)" && existing != null && existing.name != "(unnamed)") {
+                existing.name
+            } else {
+                name
+            }
+            val mergedUuids = if (existing != null) {
+                (existing.advertisedUuids + uuids).distinct()
+            } else {
+                uuids.distinct()
+            }
+            val match = DriverRegistry.bestMatch(mergedName, mergedUuids)
+            return ScanResultItem(
+                address = address,
+                name = mergedName,
+                rssi = rssi,
+                advertisedUuids = mergedUuids,
+                matchedDriverId = match?.id,
+                matchedDriverName = match?.displayName,
+                matchedConfidence = match?.confidence,
+            )
+        }
 
         /**
          * Pure-Kotlin DOM 3 handshake and time-sync coordinator.
@@ -593,7 +639,7 @@ class BleManager(private val context: Context) {
                 SmFitDom3Driver.CMD_SET_INT,
                 SmFitDom3Driver.KEY_TIME_ZONE_INT,
                 5_000L,
-            ) ?: throw IllegalStateException("Watch did not acknowledge time command")
+            ) ?: throw IllegalStateException("Watch did not acknowledge time zone command")
             if (tzReply.isNack) {
                 throw IllegalStateException("Watch rejected time zone command (NACK)")
             }

@@ -44,6 +44,13 @@ def _non_negative_int(value: str) -> int:
     return parsed
 
 
+def _session_id_uint32(value: str) -> int:
+    parsed = int(value)
+    if not (1 <= parsed <= 0xFFFFFFFF):
+        raise argparse.ArgumentTypeError("Session id must be between 1 and 4294967295.")
+    return parsed
+
+
 def _atomic_write_text(dest: Path, text: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
@@ -228,13 +235,20 @@ async def _cmd_sync(
     if dry_run:
         return _cmd_sync_dry_run(driver_id)
 
-    from bleak import BleakClient, BleakError
-
     try:
         driver = get_driver(driver_id)
     except KeyError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+
+    if not driver.can_write_safely():
+        print(
+            f"Refusing live write: {driver.display_name} is '{driver.confidence}'",
+            file=sys.stderr,
+        )
+        return 1
+
+    from bleak import BleakClient, BleakError
 
     try:
         async with BleakClient(address, timeout=timeout) as client:
@@ -329,9 +343,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sync_parser.add_argument(
         "--session-id",
-        type=int,
+        type=_session_id_uint32,
         default=None,
-        help="Optional cached DOM 3 session id to skip IDENTITY bind prompt.",
+        help="Optional cached DOM 3 session id (1..4294967295) to skip IDENTITY bind prompt.",
     )
     sync_parser.add_argument(
         "--dry-run",

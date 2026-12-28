@@ -93,7 +93,7 @@ def parse_notification_frame(data: bytes) -> SmaFrame | None:
             is_reply=is_reply,
         )
 
-    if len(data) < 9 or len(data) < 6 + body_len:
+    if body_len < 3 or len(data) < 6 + body_len:
         return None
 
     cmd, key, flag = data[6], data[7], data[8]
@@ -156,7 +156,7 @@ class SmFitDom3Driver(WatchDriver):
         require_aware_datetime(dt)
         offset = dt.utcoffset()
         total_seconds = int(offset.total_seconds()) if offset is not None else 0
-        quarter_hours = max(-128, min(127, total_seconds // 900))
+        quarter_hours = max(-128, min(127, int(total_seconds / 900)))
         return _build_frame(_CMD_SET, _KEY_TIME_ZONE, _FLAG_UPDATE, struct.pack("b", quarter_hours))
 
     def encode_time_payload(self, dt: datetime) -> bytes:
@@ -219,6 +219,8 @@ class SmFitDom3Driver(WatchDriver):
         """Enable notifications, complete SESSION/IDENTITY handshake, then sync TZ + TIME."""
         import asyncio
 
+        self.last_session_id = None
+        self.last_synced_at = None
         queue: asyncio.Queue[bytes] = asyncio.Queue()
 
         def _on_notify(_handle: object, data: bytearray) -> None:

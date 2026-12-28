@@ -193,7 +193,7 @@ class SmFitDom3Driver : WatchDriver {
                 )
             }
 
-            if (bytes.size < 9 || bytes.size < 6 + bodyLen) {
+            if (bodyLen < 3 || bytes.size < 6 + bodyLen) {
                 return null
             }
 

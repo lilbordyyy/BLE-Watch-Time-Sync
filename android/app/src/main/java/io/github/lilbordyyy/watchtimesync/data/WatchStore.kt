@@ -14,17 +14,20 @@ class WatchStore(context: Context) {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val driverId = obj.optString("driverId").ifBlank { null }
-                    val lastSyncedIso = obj.optString("lastSyncedIso").ifBlank { null }
-                    add(
+                    val parsed = runCatching {
+                        val obj = arr.getJSONObject(i)
+                        val driverId = obj.optString("driverId").ifBlank { null }
+                        val lastSyncedIso = obj.optString("lastSyncedIso").ifBlank { null }
                         SavedWatch(
                             address = obj.getString("address"),
                             name = obj.optString("name", "(unnamed)"),
                             driverId = driverId,
                             lastSyncedIso = lastSyncedIso,
-                        ),
-                    )
+                        )
+                    }.getOrNull()
+                    if (parsed != null) {
+                        add(parsed)
+                    }
                 }
             }
         }.getOrDefault(emptyList())
@@ -48,7 +51,13 @@ class WatchStore(context: Context) {
         val index = current.indexOfFirst { it.address.equals(watch.address, ignoreCase = true) }
         val updated = if (index >= 0) {
             val existing = current[index]
+            val mergedName = if (watch.name == "(unnamed)" && existing.name != "(unnamed)") {
+                existing.name
+            } else {
+                watch.name
+            }
             val merged = watch.copy(
+                name = mergedName,
                 driverId = watch.driverId ?: existing.driverId,
                 lastSyncedIso = watch.lastSyncedIso ?: existing.lastSyncedIso,
             )

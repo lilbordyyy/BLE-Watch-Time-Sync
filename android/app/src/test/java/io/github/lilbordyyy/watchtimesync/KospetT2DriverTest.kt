@@ -55,4 +55,12 @@ class KospetT2DriverTest {
         val unrelated = UUID.fromString("12345678-5536-4000-8000-000000000000")
         assertEquals(0, driver.matchScore("Random Sensor", listOf(unrelated)))
     }
+
+    @Test
+    fun rejectsOutOfRangeYears() {
+        val negativeYear = ZonedDateTime.of(-1, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)
+        val tooLate = ZonedDateTime.of(65536, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)
+        assertTrue(runCatching { driver.encodeTimePayload(negativeYear) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { driver.encodeTimePayload(tooLate) }.exceptionOrNull() is IllegalArgumentException)
+    }
 }

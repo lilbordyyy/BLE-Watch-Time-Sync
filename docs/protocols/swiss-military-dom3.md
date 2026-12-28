@@ -41,7 +41,7 @@ SMA BLE v3 requires a bind/session handshake before accepting time-sync commands
 1. Connect to the watch.
 2. Enable CCCD (`0x2902`) notifications on `6e400003`.
 3. Request MTU (`requestMtu(247)`, best-effort; proceed even if the watch negotiates a lower MTU).
-4. **`IDENTITY` (first bind, 13 bytes):** `cmd = 0x03`, `key = 0x01`, `flag = 0x20` (`CREATE`), payload = random 4-byte `uint32` BE (`0..Int.MAX_VALUE`). The watch may prompt the user to confirm pairing and replies with `mId` (cached locally by device address).
+4. **`IDENTITY` (first bind, 13 bytes):** `cmd = 0x03`, `key = 0x01`, `flag = 0x20` (`CREATE`), payload = random 4-byte `uint32` BE (`1..Int.MAX_VALUE - 1`, non-zero). The watch may prompt the user to confirm pairing and replies with `mId` (cached locally by device address).
 5. **`SESSION` (subsequent connects, 13 bytes):** `cmd = 0x03`, `key = 0x02`, `flag = 0x20` (`CREATE`), payload = saved 4-byte `mId` BE. If NACKed or rejected, clear the cached `mId` and fall back to `IDENTITY`.
 6. Only after the session ACK, send two frames sequentially with response and wait for a notification reply between each:
    - `TIME_ZONE` (10 bytes) → wait for notify ACK

@@ -125,4 +125,144 @@ class Dom3SessionFlowTest {
         assertTrue(cleared)
         assertEquals(77, saved)
     }
+
+    @Test
+    fun cachedSessionAckSkipsIdentity() = runTest {
+        var cleared = false
+        var saved: Int? = null
+        val calls = mutableListOf<Pair<Int, Int>>()
+
+        val result = BleManager.runDom3HandshakeAndSync(
+            driver = driver,
+            cachedSessionId = 42,
+            nowProvider = { fixedNow },
+            randomIdProvider = { 99 },
+            clearCachedSession = { cleared = true },
+            saveCachedSession = { saved = it },
+            writeAndAwait = { _, expectedCmd, expectedKey, _ ->
+                calls += expectedCmd to expectedKey
+                ackFrame(expectedCmd, expectedKey)
+            },
+        )
+
+        assertFalse(cleared)
+        assertEquals(null, saved)
+        assertEquals(fixedNow, result)
+        assertEquals(
+            listOf(
+                SmFitDom3Driver.CMD_SESSION_INT to SmFitDom3Driver.KEY_SESSION_INT,
+                SmFitDom3Driver.CMD_SET_INT to SmFitDom3Driver.KEY_TIME_ZONE_INT,
+                SmFitDom3Driver.CMD_SET_INT to SmFitDom3Driver.KEY_TIME_INT,
+            ),
+            calls,
+        )
+    }
+
+    @Test
+    fun identityTimeoutAndNackThrowWithoutSavingCache() = runTest {
+        var saved: Int? = null
+        val timeoutError = runCatching {
+            BleManager.runDom3HandshakeAndSync(
+                driver = driver,
+                cachedSessionId = null,
+                nowProvider = { fixedNow },
+                randomIdProvider = { 55 },
+                clearCachedSession = {},
+                saveCachedSession = { saved = it },
+                writeAndAwait = { _, _, _, _ -> null },
+            )
+        }.exceptionOrNull()
+        assertTrue(timeoutError is IllegalStateException)
+        assertEquals(null, saved)
+
+        val nackError = runCatching {
+            BleManager.runDom3HandshakeAndSync(
+                driver = driver,
+                cachedSessionId = null,
+                nowProvider = { fixedNow },
+                randomIdProvider = { 55 },
+                clearCachedSession = {},
+                saveCachedSession = { saved = it },
+                writeAndAwait = { _, expectedCmd, expectedKey, _ ->
+                    nackFrame(expectedCmd, expectedKey)
+                },
+            )
+        }.exceptionOrNull()
+        assertTrue(nackError is IllegalStateException)
+        assertEquals(null, saved)
+    }
+
+    @Test
+    fun timeZoneTimeoutMessageMentionsTimeZone() = runTest {
+        val error = runCatching {
+            BleManager.runDom3HandshakeAndSync(
+                driver = driver,
+                cachedSessionId = 42,
+                nowProvider = { fixedNow },
+                randomIdProvider = { 99 },
+                clearCachedSession = {},
+                saveCachedSession = {},
+                writeAndAwait = { _, expectedCmd, expectedKey, _ ->
+                    if (expectedCmd == SmFitDom3Driver.CMD_SET_INT && expectedKey == SmFitDom3Driver.KEY_TIME_ZONE_INT) {
+                        null
+                    } else {
+                        ackFrame(expectedCmd, expectedKey)
+                    }
+                },
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is IllegalStateException)
+        assertTrue(error?.message?.contains("time zone", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun timeZoneAndTimeNackThrowWithoutContinuing() = runTest {
+        val tzCalls = mutableListOf<Pair<Int, Int>>()
+        val tzError = runCatching {
+            BleManager.runDom3HandshakeAndSync(
+                driver = driver,
+                cachedSessionId = 42,
+                nowProvider = { fixedNow },
+                randomIdProvider = { 99 },
+                clearCachedSession = {},
+                saveCachedSession = {},
+                writeAndAwait = { _, expectedCmd, expectedKey, _ ->
+                    tzCalls += expectedCmd to expectedKey
+                    if (expectedCmd == SmFitDom3Driver.CMD_SET_INT && expectedKey == SmFitDom3Driver.KEY_TIME_ZONE_INT) {
+                        nackFrame(expectedCmd, expectedKey)
+                    } else {
+                        ackFrame(expectedCmd, expectedKey)
+                    }
+                },
+            )
+        }.exceptionOrNull()
+        assertTrue(tzError is IllegalStateException)
+        assertEquals(
+            listOf(
+                SmFitDom3Driver.CMD_SESSION_INT to SmFitDom3Driver.KEY_SESSION_INT,
+                SmFitDom3Driver.CMD_SET_INT to SmFitDom3Driver.KEY_TIME_ZONE_INT,
+            ),
+            tzCalls,
+        )
+
+        val timeError = runCatching {
+            BleManager.runDom3HandshakeAndSync(
+                driver = driver,
+                cachedSessionId = 42,
+                nowProvider = { fixedNow },
+                randomIdProvider = { 99 },
+                clearCachedSession = {},
+                saveCachedSession = {},
+                writeAndAwait = { _, expectedCmd, expectedKey, _ ->
+                    if (expectedCmd == SmFitDom3Driver.CMD_SET_INT && expectedKey == SmFitDom3Driver.KEY_TIME_INT) {
+                        nackFrame(expectedCmd, expectedKey)
+                    } else {
+                        ackFrame(expectedCmd, expectedKey)
+                    }
+                },
+            )
+        }.exceptionOrNull()
+        assertTrue(timeError is IllegalStateException)
+    }
 }

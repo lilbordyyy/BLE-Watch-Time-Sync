@@ -2,6 +2,7 @@ package io.github.lilbordyyy.watchtimesync
 
 import io.github.lilbordyyy.watchtimesync.driver.StandardCtsDriver
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -42,5 +43,13 @@ class StandardCtsDriverTest {
         val dt = ZonedDateTime.of(2026, 12, 27, 8, 15, 0, 0, ZoneOffset.UTC)
         assertEquals(7, dt.dayOfWeek.value)
         assertEquals("ea070c1b080f00070001", driver.encodeTimePayload(dt).toHex())
+    }
+
+    @Test
+    fun rejectsOutOfRangeYears() {
+        val negativeYear = ZonedDateTime.of(-1, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)
+        val tooLate = ZonedDateTime.of(65536, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)
+        assertTrue(runCatching { driver.encodeTimePayload(negativeYear) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { driver.encodeTimePayload(tooLate) }.exceptionOrNull() is IllegalArgumentException)
     }
 }

@@ -19,6 +19,7 @@ class StandardCtsDriver : WatchDriver {
      */
     override fun encodeTimePayload(now: ZonedDateTime): ByteArray {
         val year = now.year
+        require(year in 0..0xFFFF) { "Year must be in 0..65535, got $year" }
         val microseconds = now.nano / 1_000
         val fractions256 = ((microseconds.toLong() * 256L) / 1_000_000L).toInt().coerceIn(0, 255)
         return byteArrayOf(

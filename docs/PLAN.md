@@ -2,7 +2,7 @@
 
 ## Visibility
 
-This repository stays **private** until `v1.0.0` is verified on hardware and passes the privacy gate.
+This repository is **public** as of `v1.0.0` (verified on hardware and passed the privacy gate). Ongoing maintenance tracks `v1.0.1+`.
 
 ## Rules
 

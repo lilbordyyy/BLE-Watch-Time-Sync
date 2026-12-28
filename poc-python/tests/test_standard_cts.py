@@ -83,3 +83,64 @@ def test_cli_dry_run_outputs_hex_payload(capsys: pytest.CaptureFixture[str]) -> 
     match = re.search(r"^payload: ([0-9a-f]+)$", captured.out, flags=re.MULTILINE)
     assert match is not None
     assert len(match.group(1)) == 20
+
+
+async def test_pending_driver_guard_blocks_live_sync(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    from ble_watch_timesync import cli
+    from ble_watch_timesync.driver import WatchDriver
+
+    class _PendingDriver(WatchDriver):
+        id = "pending_dummy"
+        display_name = "Pending Dummy Watch"
+
+        def encode_time_payload(self, dt: datetime) -> bytes:
+            raise AssertionError("Should not encode")
+
+        async def sync(self, client, dt: datetime) -> bytes:
+            raise AssertionError("Should not sync")
+
+    dummy = _PendingDriver()
+    assert dummy.confidence == "pending"
+    assert dummy.can_write_safely() is False
+
+    monkeypatch.setattr(cli, "get_driver", lambda _driver_id: dummy)
+    monkeypatch.delitem(sys.modules, "bleak", raising=False)
+    rc = await cli._cmd_sync("pending_dummy", "00:00:00:00:00:00", 5.0, dry_run=False)
+    assert rc == 1
+    assert "bleak" not in sys.modules
+    assert "Refusing live write" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad_value", ["0", "-1", str(0x100000000)])
+def test_cli_session_id_rejects_out_of_range(bad_value: str) -> None:
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "sync",
+                "--driver",
+                "sm_fit_dom3",
+                "--address",
+                "00:00:00:00:00:00",
+                "--session-id",
+                bad_value,
+                "--dry-run",
+            ]
+        )
+
+
+async def test_standard_cts_sync_writes_with_response() -> None:
+    driver = StandardCtsDriver()
+    dt = datetime(2026, 5, 13, 14, 30, 45, 500_000, tzinfo=timezone(timedelta(hours=6)))
+    writes: list[tuple[str, bytes, bool]] = []
+
+    class _FakeClient:
+        async def write_gatt_char(self, uuid: str, data: bytes, response: bool = False) -> None:
+            writes.append((uuid, bytes(data), response))
+
+    payload = await driver.sync(_FakeClient(), dt)
+    assert payload.hex() == "ea07050d0e1e2d038001"
+    assert writes == [(driver.CHAR_UUID, payload, True)]

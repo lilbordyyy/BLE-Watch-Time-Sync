@@ -357,3 +357,25 @@ def test_cli_non_ble_commands_do_not_import_bleak(tmp_path: Path) -> None:
             check=False,
         )
         assert result.returncode == 0, f"argv={argv} stderr={result.stderr}"
+
+
+def test_parse_btsnoop_stream_enforces_max_bytes_mid_stream() -> None:
+    ts = datetime(2026, 9, 4, 10, 0, 0, tzinfo=UTC)
+    frame = _build_att_acl_frame(0x12, 0x001A, b"\x01\x02")
+    raw = _build_header(DATALINK_H4) + _build_record(frame, flags=0, ts=ts) * 3
+    with pytest.raises(ValueError, match="max size"):
+        parse_btsnoop_stream(io.BytesIO(raw), chunk_size=16, max_bytes=40)
+
+
+def test_parse_btsnoop_file_detects_pk_magic_zip_without_extension(tmp_path: Path) -> None:
+    ts = datetime(2026, 9, 5, 10, 0, 0, tzinfo=UTC)
+    snoop_bytes = _build_header(DATALINK_H4) + _build_record(
+        _build_att_acl_frame(0x12, 0x001A, b"\xbe\xef"), flags=0, ts=ts
+    )
+    archive = tmp_path / "bugreport_no_ext.bin"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("btsnoop_hci.log", snoop_bytes)
+
+    packets = parse_btsnoop_file(archive)
+    assert len(packets) == 1
+    assert packets[0].payload.hex() == "beef"
