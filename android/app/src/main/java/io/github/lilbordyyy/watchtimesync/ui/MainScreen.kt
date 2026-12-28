@@ -140,7 +140,10 @@ fun MainScreen(
                                     style = MaterialTheme.typography.titleSmall,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = { onRemoveWatch(watch) }) {
+                                TextButton(
+                                    onClick = { onRemoveWatch(watch) },
+                                    enabled = !isBusy,
+                                ) {
                                     Text(
                                         text = "Remove",
                                         maxLines = 1,
@@ -238,7 +241,11 @@ fun MainScreen(
                                 }
                             }
                             OutlinedButton(onClick = { onSaveDevice(item) }) {
-                                Text("Save")
+                                Text(
+                                    text = "Save",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }

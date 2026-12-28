@@ -19,6 +19,7 @@ class StandardCtsDriver(WatchDriver):
 
     id = "cts"
     display_name = "Standard BLE Current Time Service"
+    confidence = "public spec"
     SERVICE_UUID = "00001805-0000-1000-8000-00805f9b34fb"
     CHAR_UUID = "00002a2b-0000-1000-8000-00805f9b34fb"
     service_uuids = (SERVICE_UUID,)

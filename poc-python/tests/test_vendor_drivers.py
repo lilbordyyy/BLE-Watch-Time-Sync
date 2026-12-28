@@ -260,3 +260,63 @@ def test_cli_dry_run_vendor_drivers_and_legacy_alias(capsys: pytest.CaptureFixtu
         == 0
     )
     assert "driver: sm_fit_dom3" in capsys.readouterr().out
+
+
+def test_sm_fit_dom3_parse_notification_frame_rejects_short_body_len() -> None:
+    from ble_watch_timesync.drivers.sm_fit_dom3 import parse_notification_frame
+
+    body_len_one = bytes([0xAB, 0x11, 0x00, 0x01, 0x00, 0x00, 0x03, 0x01, 0x20])
+    body_len_two = bytes([0xAB, 0x11, 0x00, 0x02, 0x00, 0x00, 0x03, 0x01, 0x20])
+    assert parse_notification_frame(body_len_one) is None
+    assert parse_notification_frame(body_len_two) is None
+
+
+def test_sm_fit_dom3_negative_non_15min_offset_truncates_toward_zero() -> None:
+    driver = SmFitDom3Driver()
+    # -1000 seconds = -1.111... quarter-hours -> truncates toward zero to -1 (0xFF), not -2 (0xFE)
+    dt = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone(timedelta(seconds=-1000)))
+    assert driver.encode_timezone_payload(dt)[9] == 0xFF
+
+
+async def test_sm_fit_dom3_failed_sync_resets_cached_state() -> None:
+    driver = SmFitDom3Driver()
+    dt = datetime(2026, 12, 21, 21, 30, 45, tzinfo=UTC)
+    driver.last_session_id = 1234
+    driver.last_synced_at = dt
+
+    failing_client = _FakeBleClient(responses=[[]])
+    with pytest.raises(RuntimeError, match="timed out"):
+        await driver.sync(failing_client, dt, timeout=0.05, identity_timeout=0.05)
+
+    assert driver.last_session_id is None
+    assert driver.last_synced_at is None
+
+
+async def test_kospet_tank_t2_sync_and_stop_notify_cleanup_on_error() -> None:
+    driver = KospetT2Driver()
+    dt = datetime(2026, 12, 21, 21, 30, 45, tzinfo=timezone(timedelta(hours=6)))
+
+    ok_client = _FakeBleClient(responses=[])
+    payload = await driver.sync(ok_client, dt)
+    assert payload.hex().upper() == "A307EA0C15151E2D"
+    assert ok_client.started and ok_client.stopped
+    assert ok_client.writes == [(driver.TIME_WRITE_CHAR_UUID, payload, True)]
+
+    class _ErrorBleClient:
+        def __init__(self) -> None:
+            self.started = False
+            self.stopped = False
+
+        async def start_notify(self, _uuid: str, _cb) -> None:
+            self.started = True
+
+        async def stop_notify(self, _uuid: str) -> None:
+            self.stopped = True
+
+        async def write_gatt_char(self, _uuid: str, _data: bytes, response: bool = True) -> None:
+            raise RuntimeError("GATT write failed")
+
+    err_client = _ErrorBleClient()
+    with pytest.raises(RuntimeError, match="GATT write failed"):
+        await driver.sync(err_client, dt)
+    assert err_client.started and err_client.stopped

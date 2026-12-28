@@ -170,4 +170,12 @@ class SmFitDom3DriverTest {
         assertTrue(runCatching { driver.encodeTimePayload(tooEarly) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(runCatching { driver.encodeTimePayload(tooLate) }.exceptionOrNull() is IllegalArgumentException)
     }
+
+    @Test
+    fun parseNotificationFrameRejectsShortNonZeroBodyLen() {
+        val bodyLenOne = byteArrayOf(0xAB.toByte(), 0x11, 0x00, 0x01, 0x00, 0x00, 0x03, 0x01, 0x20)
+        val bodyLenTwo = byteArrayOf(0xAB.toByte(), 0x11, 0x00, 0x02, 0x00, 0x00, 0x03, 0x01, 0x20)
+        assertEquals(null, SmFitDom3Driver.parseNotificationFrame(bodyLenOne))
+        assertEquals(null, SmFitDom3Driver.parseNotificationFrame(bodyLenTwo))
+    }
 }

@@ -22,7 +22,12 @@ class WatchDriver(ABC):
 
     id: str
     display_name: str
+    confidence: str = "pending"
     service_uuids: tuple[str, ...] = ()
+
+    def can_write_safely(self) -> bool:
+        """Return True if this driver is safe to send live BLE writes."""
+        return self.confidence in {"verified", "public spec", "inferred"}
 
     def matches_device(self, name: str | None, service_uuids: Sequence[str]) -> bool:
         """Return True if an advertised device matches this driver's service UUIDs."""

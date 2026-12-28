@@ -29,6 +29,7 @@ Every watch protocol implements:
 - `confidence: DriverConfidence` (`VERIFIED`, `PUBLIC_SPEC`, `INFERRED`, `PENDING`)
 - `serviceUuids: List<UUID>`
 - `notifyTargets: List<GattNotifyTarget>` (optional CCCD `0x2902` notifications enabled before writes)
+- `needsExtendedMtu: Boolean` (optional `requestMtu(247)` negotiation before discovery; default `false`)
 - `matchScore(name: String?, advertisedUuids: List<UUID>): Int`
 - `encodeTimePayload(now: ZonedDateTime): ByteArray`
 - `buildSyncCommands(now: ZonedDateTime): List<GattWriteCommand>`
@@ -40,7 +41,7 @@ Live time-sync writes are allowed for `VERIFIED`, `PUBLIC_SPEC`, and `INFERRED` 
 
 ## BLE Manager & Command Queue
 
-- `BleManager` serializes active BLE operations (`scanDevices`, `inspectDevice`, `syncTime`) with a `Mutex` (fail-fast if busy), awaits a single `requestMtu(247)` negotiation per connection (`3s` timeout), and fails `connected` immediately on non-zero GATT status.
+- `BleManager` serializes active BLE operations (`scanDevices`, `inspectDevice`, `syncTime`) with a `Mutex` (fail-fast if busy), awaits a single `requestMtu(247)` negotiation only when `driver.needsExtendedMtu` is `true` (`1.5s` timeout), and fails `connected` immediately on non-zero GATT status.
 - `BleCommandQueue` runs writes strictly FIFO using a coroutine `Mutex` with a configurable pacing delay (default `60L` ms) and per-command timeout.
 - For `SmFitDom3Driver` (SMA BLE v3), `BleManager` enables CCCD `0x2902` notifications on `6e400003`, caches the watch `mId` in `SharedPreferences` (`sm_fit_sessions`, keyed by uppercase address), runs `SESSION` (falling back to `IDENTITY` on NACK/timeout with `20s` confirm window), and awaits matching reply frames (6-byte header-only ACK/NACK or full frame) for `TIME_ZONE` and `TIME`. Removing a saved watch clears its cached session.
 - `BleManager` builds time payloads using `nowProvider()` right before writing (after connection and handshake complete) and returns the exact `ZonedDateTime` sent.

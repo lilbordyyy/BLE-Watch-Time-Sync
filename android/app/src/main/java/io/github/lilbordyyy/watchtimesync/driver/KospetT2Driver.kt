@@ -31,6 +31,7 @@ class KospetT2Driver : WatchDriver {
 
     override fun encodeTimePayload(now: ZonedDateTime): ByteArray {
         val year = now.year
+        require(year in 0..0xFFFF) { "Year must be in 0..65535, got $year" }
         return byteArrayOf(
             CMD_SET_TIME,
             ((year shr 8) and 0xFF).toByte(),
