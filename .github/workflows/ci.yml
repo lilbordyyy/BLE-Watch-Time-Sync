@@ -24,14 +24,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
-        run: uv sync --dev
+      - name: Install dependencies (locked)
+        run: uv sync --locked --dev
 
       - name: Lint with ruff
-        run: uv run ruff check .
+        run: uv run --frozen ruff check .
 
       - name: Run tests
-        run: uv run pytest
+        run: uv run --frozen pytest
 
   android-app:
     permissions:
@@ -57,8 +57,13 @@ jobs:
       - name: Verify no INTERNET permission
         run: '! grep -q "android.permission.INTERNET" app/src/main/AndroidManifest.xml'
 
-      - name: Run unit tests and assemble debug APK
-        run: gradle testDebugUnitTest assembleDebug --no-daemon
+      - name: Run unit tests and assemble debug and release (R8) APKs
+        run: gradle testDebugUnitTest assembleDebug assembleRelease --no-daemon
+
+      - name: Verify release R8 outputs
+        run: |
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s app/build/outputs/mapping/release/mapping.txt
 
       - name: Verify no INTERNET permission in merged manifests
         run: |
@@ -68,6 +73,13 @@ jobs:
             echo "ERROR: No merged AndroidManifest.xml files found"
             exit 1
           fi
+          for variant in debug release; do
+            variant_manifests=(app/build/intermediates/merged_manifests/"$variant"/**/AndroidManifest.xml)
+            if [ ${#variant_manifests[@]} -eq 0 ]; then
+              echo "ERROR: No merged AndroidManifest.xml found for $variant"
+              exit 1
+            fi
+          done
           if grep -rn "android.permission.INTERNET" "${manifests[@]}"; then
             echo "ERROR: android.permission.INTERNET found in merged manifest"
             exit 1
