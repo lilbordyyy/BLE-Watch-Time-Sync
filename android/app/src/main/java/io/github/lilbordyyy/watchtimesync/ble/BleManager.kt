@@ -13,6 +13,7 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.location.LocationManager
 import android.os.Build
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.driver.GattWriteCommand
@@ -49,6 +50,12 @@ class BleManager(private val context: Context) {
     private val operationMutex = Mutex()
 
     fun isBluetoothReady(): Boolean = bluetoothAdapter?.isEnabled == true
+
+    fun isLocationReadyForScan(): Boolean {
+        if (!requiresLocationForScan(Build.VERSION.SDK_INT)) return true
+        val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        return locationManager?.isLocationEnabled == true
+    }
 
     fun clearSession(address: String) {
         sessionPrefs.edit().remove(address.uppercase()).apply()
@@ -549,6 +556,9 @@ class BleManager(private val context: Context) {
     companion object {
         private const val SESSION_PREFS_NAME = "sm_fit_sessions"
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        internal fun requiresLocationForScan(sdkInt: Int): Boolean =
+            sdkInt < Build.VERSION_CODES.S
 
         internal suspend fun <T : Any> awaitWithTimeout(
             timeoutMs: Long,

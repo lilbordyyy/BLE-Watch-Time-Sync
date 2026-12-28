@@ -129,6 +129,10 @@ class MainActivity : ComponentActivity() {
             syncState = SyncState.Error("Enable Bluetooth first")
             return
         }
+        if (!bleManager.isLocationReadyForScan()) {
+            syncState = SyncState.Error("Enable Location Services for BLE scan (Android 10-11)")
+            return
+        }
         syncState = SyncState.Scanning
         lifecycleScope.launch {
             try {
