@@ -21,6 +21,7 @@ import io.github.lilbordyyy.watchtimesync.driver.WatchDriver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -289,8 +290,14 @@ class BleManager(private val context: Context) {
             }
             block(session)
         } finally {
-            runCatching { gatt.disconnect() }
-            runCatching { gatt.close() }
+            closeGattSafely(
+                isDisconnected = { session.disconnected.isCompleted },
+                disconnect = { gatt.disconnect() },
+                awaitDisconnected = { timeoutMs ->
+                    withTimeoutOrNull(timeoutMs) { session.disconnected.await() }
+                },
+                close = { gatt.close() },
+            )
         }
     }
 
@@ -316,6 +323,7 @@ class BleManager(private val context: Context) {
     private class GattSession {
         lateinit var gatt: BluetoothGatt
         val connected = CompletableDeferred<Unit>()
+        val disconnected = CompletableDeferred<Unit>()
         private val notifications = Channel<ByteArray>(capacity = Channel.UNLIMITED)
 
         @Volatile
@@ -349,6 +357,9 @@ class BleManager(private val context: Context) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     val err = IllegalStateException("GATT error (status=$status, state=$newState)")
                     disconnectError = err
+                    if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        disconnected.complete(Unit)
+                    }
                     if (!connected.isCompleted) connected.completeExceptionally(err)
                     servicesDeferred?.completeExceptionally(err)
                     readDeferred?.completeExceptionally(err)
@@ -363,6 +374,7 @@ class BleManager(private val context: Context) {
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     val err = IllegalStateException("Disconnected (status=$status)")
                     disconnectError = err
+                    disconnected.complete(Unit)
                     if (!connected.isCompleted) connected.completeExceptionally(err)
                     servicesDeferred?.completeExceptionally(err)
                     readDeferred?.completeExceptionally(err)
@@ -550,7 +562,29 @@ class BleManager(private val context: Context) {
 
     companion object {
         private const val SESSION_PREFS_NAME = "sm_fit_sessions"
+        internal const val DISCONNECT_TIMEOUT_MS = 2_000L
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        internal suspend fun closeGattSafely(
+            isDisconnected: () -> Boolean,
+            disconnect: () -> Unit,
+            awaitDisconnected: suspend (timeoutMs: Long) -> Unit,
+            close: () -> Unit,
+            timeoutMs: Long = DISCONNECT_TIMEOUT_MS,
+        ) {
+            withContext(NonCancellable) {
+                try {
+                    if (!isDisconnected()) {
+                        val disconnectStarted = runCatching { disconnect() }.isSuccess
+                        if (disconnectStarted) {
+                            runCatching { awaitDisconnected(timeoutMs) }
+                        }
+                    }
+                } finally {
+                    runCatching { close() }
+                }
+            }
+        }
 
         internal fun mergeScanResult(
             existing: ScanResultItem?,
