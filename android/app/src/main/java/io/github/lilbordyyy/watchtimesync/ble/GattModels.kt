@@ -1,6 +1,7 @@
 package io.github.lilbordyyy.watchtimesync.ble
 
 import io.github.lilbordyyy.watchtimesync.driver.DriverConfidence
+import io.github.lilbordyyy.watchtimesync.WatchDriftSample
 import java.util.Locale
 import java.util.UUID
 
@@ -62,6 +63,9 @@ data class SavedWatch(
     val name: String,
     val driverId: String?,
     val lastSyncedIso: String? = null,
+    val timeZoneId: String? = null,
+    val offsetSeconds: Int = 0,
+    val driftHistory: List<WatchDriftSample> = emptyList(),
 )
 
 data class ScanResultItem(
@@ -90,7 +94,17 @@ sealed class SyncState(val message: String) {
             "$target: ${stage.label}"
         },
     )
-    data class Synced(val target: String, val timestampIso: String) : SyncState("Synced $target")
+    data class Synced(
+        val target: String,
+        val timestampIso: String,
+        val driftSeconds: Double? = null,
+    ) : SyncState(
+        if (driftSeconds != null) {
+            "Synced $target (${io.github.lilbordyyy.watchtimesync.formatDrift(driftSeconds)})"
+        } else {
+            "Synced $target"
+        },
+    )
     data class BatchSynced(
         val succeeded: Int,
         val total: Int,

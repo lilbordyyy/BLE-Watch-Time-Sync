@@ -18,16 +18,21 @@ import android.os.Build
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.driver.GattWriteCommand
 import io.github.lilbordyyy.watchtimesync.driver.SmFitDom3Driver
+import io.github.lilbordyyy.watchtimesync.driver.StandardCtsDriver
 import io.github.lilbordyyy.watchtimesync.driver.WatchDriver
+import io.github.lilbordyyy.watchtimesync.alignToSecondBoundary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Duration
+import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -165,6 +170,7 @@ class BleManager(private val context: Context) {
         driver: WatchDriver,
         nowProvider: () -> ZonedDateTime = { ZonedDateTime.now() },
         onStage: (SyncStage) -> Unit = {},
+        onDriftSample: (Double) -> Unit = {},
     ): ZonedDateTime = withExclusiveBle {
         withContext(Dispatchers.IO) {
             if (!driver.canWriteSafely()) {
@@ -182,15 +188,67 @@ class BleManager(private val context: Context) {
                     onStage(SyncStage.ENABLING_NOTIFICATIONS)
                 }
                 enableDriverNotifications(session, services, driver)
-                val syncedAt = nowProvider()
-                val commands = driver.buildSyncCommands(syncedAt)
+                var syncedAt = nowProvider()
+                if (driver.alignToSecondBoundary) {
+                    val zone = syncedAt.zone
+                    val instant = alignToSecondBoundary(
+                        nowProvider = { nowProvider().toInstant() },
+                    )
+                    syncedAt = ZonedDateTime.ofInstant(instant, zone)
+                }
                 onStage(SyncStage.WRITING_TIME)
+                if (driver is StandardCtsDriver) {
+                    val currentTime = services
+                        .firstOrNull { it.uuid == StandardCtsDriver.SERVICE_UUID }
+                        ?.getCharacteristic(StandardCtsDriver.CHAR_UUID)
+                    if (
+                        currentTime != null &&
+                        (currentTime.properties and BluetoothGattCharacteristic.PROPERTY_READ) != 0
+                    ) {
+                        try {
+                            val readAt = nowProvider()
+                            val readback = session.readCharacteristic(currentTime)
+                            if (readback != null) {
+                                onDriftSample(StandardCtsDriver.calculateDriftSeconds(readback, readAt))
+                            }
+                        } catch (_: TimeoutCancellationException) {
+                            // A clock read is optional; the time write remains the primary operation.
+                        } catch (exc: CancellationException) {
+                            throw exc
+                        } catch (_: Exception) {
+                            // A clock read is optional; the time write remains the primary operation.
+                        }
+                    }
+                }
+                if (driver is StandardCtsDriver) {
+                    syncedAt = nowProvider()
+                }
+                val commands = driver.buildSyncCommands(syncedAt)
                 commandQueue.runAll(commands) { cmd ->
                     val char = findCharacteristic(services, cmd)
                         ?: throw IllegalStateException(
                             "Characteristic ${cmd.characteristicUuid} not found in ${cmd.serviceUuid}",
                         )
                     session.writeCharacteristic(char, cmd.payload, cmd.withResponse)
+                }
+                if (driver is StandardCtsDriver) {
+                    val localInfo = services
+                        .firstOrNull { it.uuid == StandardCtsDriver.SERVICE_UUID }
+                        ?.getCharacteristic(StandardCtsDriver.LOCAL_TIME_INFO_CHAR_UUID)
+                    if (localInfo != null) {
+                        val withResponse = selectCtsLocalTimeWriteWithResponse(localInfo.properties)
+                        if (withResponse != null) {
+                            val command = GattWriteCommand(
+                                serviceUuid = StandardCtsDriver.SERVICE_UUID,
+                                characteristicUuid = StandardCtsDriver.LOCAL_TIME_INFO_CHAR_UUID,
+                                payload = StandardCtsDriver.encodeLocalTimeInfo(syncedAt),
+                                withResponse = withResponse,
+                            )
+                            commandQueue.runAll(listOf(command)) { cmd ->
+                                session.writeCharacteristic(localInfo, cmd.payload, cmd.withResponse)
+                            }
+                        }
+                    }
                 }
                 syncedAt
             }
@@ -657,6 +715,12 @@ class BleManager(private val context: Context) {
             )
         }
 
+        internal fun selectCtsLocalTimeWriteWithResponse(properties: Int): Boolean? = when {
+            (properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 -> true
+            (properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0 -> false
+            else -> null
+        }
+
         /**
          * Pure-Kotlin DOM 3 handshake and time-sync coordinator.
          * Propagates real disconnect/GATT exceptions without clearing the cached session ID;
@@ -670,6 +734,10 @@ class BleManager(private val context: Context) {
             clearCachedSession: () -> Unit,
             saveCachedSession: (Int) -> Unit,
             onStage: (SyncStage) -> Unit = {},
+            sleeper: suspend (Duration) -> Unit = { duration ->
+                val millis = (duration.toNanos() + 999_999L) / 1_000_000L
+                delay(if (duration.isZero) 0L else millis.coerceAtLeast(1L))
+            },
             writeAndAwait: suspend (
                 cmd: GattWriteCommand,
                 expectedCmd: Int,
@@ -710,7 +778,7 @@ class BleManager(private val context: Context) {
             }
 
             val syncedAt = nowProvider()
-            val (tzCmd, timeCmd) = driver.buildSyncCommands(syncedAt)
+            val (tzCmd, initialTimeCmd) = driver.buildSyncCommands(syncedAt)
             onStage(SyncStage.WRITING_TIME)
 
             val tzReply = writeAndAwait(
@@ -723,6 +791,16 @@ class BleManager(private val context: Context) {
                 throw IllegalStateException("Watch rejected time zone command (NACK)")
             }
 
+            val alignedAt = if (driver.alignToSecondBoundary) {
+                val instant: Instant = alignToSecondBoundary(
+                    nowProvider = { nowProvider().toInstant() },
+                    sleeper = sleeper,
+                )
+                ZonedDateTime.ofInstant(instant, syncedAt.zone)
+            } else {
+                syncedAt
+            }
+            val timeCmd = initialTimeCmd.copy(payload = driver.encodeTimePayload(alignedAt))
             val timeReply = writeAndAwait(
                 timeCmd,
                 SmFitDom3Driver.CMD_SET_INT,
@@ -733,7 +811,7 @@ class BleManager(private val context: Context) {
                 throw IllegalStateException("Watch rejected time command (NACK)")
             }
 
-            return syncedAt
+            return alignedAt
         }
     }
 }

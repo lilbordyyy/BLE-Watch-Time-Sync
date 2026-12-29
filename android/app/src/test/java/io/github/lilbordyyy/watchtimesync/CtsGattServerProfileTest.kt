@@ -4,6 +4,7 @@ import io.github.lilbordyyy.watchtimesync.ble.CtsGattServerCoordinator
 import io.github.lilbordyyy.watchtimesync.ble.CtsGattServerProfile
 import io.github.lilbordyyy.watchtimesync.ble.CtsGattServerTransport
 import io.github.lilbordyyy.watchtimesync.ble.CtsLocalTimeInfo
+import io.github.lilbordyyy.watchtimesync.ble.CtsReferenceTimeInfo
 import io.github.lilbordyyy.watchtimesync.driver.StandardCtsDriver
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -169,6 +170,36 @@ class CtsGattServerProfileTest {
         assertEquals(2, localInfo.size)
         assertArrayEquals(byteArrayOf(localInfo[1]), profile.readLocalTimeInfo(now, 1))
         assertNull(profile.readLocalTimeInfo(now, 3))
+    }
+
+    @Test
+    fun exposesOptionalReferenceTimeInfoWithBluetoothSigFourByteFormatAndOffsets() {
+        val info = CtsReferenceTimeInfo(
+            timeSource = CtsReferenceTimeInfo.TIME_SOURCE_MANUAL,
+            timeAccuracy = 8,
+            daysSinceUpdate = 3,
+            hoursSinceUpdate = 14,
+        )
+        assertArrayEquals(byteArrayOf(0x04, 0x08, 0x03, 0x0E), info.encode())
+        val unknownDays = CtsReferenceTimeInfo(
+            timeSource = CtsReferenceTimeInfo.TIME_SOURCE_UNKNOWN,
+            timeAccuracy = CtsReferenceTimeInfo.ACCURACY_UNKNOWN,
+            daysSinceUpdate = CtsReferenceTimeInfo.UNKNOWN_DAYS,
+            hoursSinceUpdate = 5,
+        )
+        assertArrayEquals(
+            byteArrayOf(0x00, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()),
+            unknownDays.encode(),
+        )
+        val profile = CtsGattServerProfile(referenceTimeInfo = info)
+        assertNull(profile.readReferenceTimeInfo())
+        profile.setReferenceTimeInfoEnabled(true)
+        assertArrayEquals(info.encode(), profile.readReferenceTimeInfo())
+        assertArrayEquals(byteArrayOf(0x08, 0x03, 0x0E), profile.readReferenceTimeInfo(1))
+        assertArrayEquals(byteArrayOf(), profile.readReferenceTimeInfo(4))
+        assertNull(profile.readReferenceTimeInfo(5))
+        profile.setReferenceTimeInfoEnabled(false)
+        assertNull(profile.readReferenceTimeInfo())
     }
 
     @Test

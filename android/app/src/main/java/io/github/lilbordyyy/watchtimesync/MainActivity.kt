@@ -92,6 +92,12 @@ class MainActivity : ComponentActivity() {
                     onStartCtsServer = { requestCtsServerStart() },
                     onStopCtsServer = { viewModel.stopCtsServer() },
                     onPushCtsTimeNotification = { viewModel.pushCtsTimeNotification() },
+                    onUpdateWatchTimePolicy = { watch, zoneId, offsetSeconds ->
+                        viewModel.updateWatchTimePolicy(watch, zoneId, offsetSeconds)
+                    },
+                    onSetCtsReferenceTimeInfoEnabled = { enabled ->
+                        viewModel.setCtsReferenceTimeInfoEnabled(enabled)
+                    },
                 )
             }
         }
