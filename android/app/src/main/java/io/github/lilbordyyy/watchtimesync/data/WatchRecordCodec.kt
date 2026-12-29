@@ -1,18 +1,46 @@
 package io.github.lilbordyyy.watchtimesync.data
 
+import io.github.lilbordyyy.watchtimesync.WatchDriftSample
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 
+const val MAX_DRIFT_SAMPLES = 20
+
 fun decodeWatchRecord(record: Map<String, Any?>): SavedWatch? {
-    val address = record["address"] as? String ?: return null
-    if (address.isBlank()) return null
+    val address = (record["address"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+    val name = (record["name"] as? String)?.takeIf { it.isNotBlank() } ?: "(unnamed)"
+    val driverId = (record["driverId"] as? String)?.takeIf { it.isNotBlank() }
+    val lastSyncedIso = (record["lastSyncedIso"] as? String)?.takeIf { it.isNotBlank() }
+    val stalenessReminderDays = (record["stalenessReminderDays"] as? Number)?.toInt()
+        ?.takeIf { it > 0 }
+    val companionPresenceEnabled = record["companionPresenceEnabled"] as? Boolean ?: false
+    val timeZoneId = (record["timeZoneId"] as? String)?.takeIf { it.isNotBlank() }
+    val offsetSeconds = (record["offsetSeconds"] as? Number)?.toInt() ?: 0
+    val rawHistory = record["driftHistory"] as? List<*>
+    val driftHistory = rawHistory?.mapNotNull { entry ->
+        val sampleMap = entry as? Map<*, *> ?: return@mapNotNull null
+        val timestampIso = (sampleMap["timestampIso"] as? String)?.takeIf { it.isNotBlank() }
+            ?: return@mapNotNull null
+        val driftSeconds = (sampleMap["driftSeconds"] as? Number)?.toDouble()
+            ?.takeIf { it.isFinite() }
+            ?: return@mapNotNull null
+        val elapsed = (sampleMap["elapsedSinceLastSyncSeconds"] as? Number)?.toLong()
+            ?.takeIf { it > 0L }
+        WatchDriftSample(
+            timestampIso = timestampIso,
+            driftSeconds = driftSeconds,
+            elapsedSinceLastSyncSeconds = elapsed,
+        )
+    }?.takeLast(MAX_DRIFT_SAMPLES).orEmpty()
     return SavedWatch(
         address = address,
-        name = (record["name"] as? String)?.ifBlank { "(unnamed)" } ?: "(unnamed)",
-        driverId = (record["driverId"] as? String)?.ifBlank { null },
-        lastSyncedIso = (record["lastSyncedIso"] as? String)?.ifBlank { null },
-        stalenessReminderDays = (record["stalenessReminderDays"] as? Number)?.toInt()
-            ?.takeIf { it > 0 },
-        companionPresenceEnabled = record["companionPresenceEnabled"] as? Boolean ?: false,
+        name = name,
+        driverId = driverId,
+        lastSyncedIso = lastSyncedIso,
+        stalenessReminderDays = stalenessReminderDays,
+        companionPresenceEnabled = companionPresenceEnabled,
+        timeZoneId = timeZoneId,
+        offsetSeconds = offsetSeconds,
+        driftHistory = driftHistory,
     )
 }
 
@@ -25,6 +53,20 @@ fun encodeWatchRecord(watch: SavedWatch): Map<String, Any> = buildMap {
         put("stalenessReminderDays", it)
     }
     put("companionPresenceEnabled", watch.companionPresenceEnabled)
+    put("timeZoneId", watch.timeZoneId.orEmpty())
+    put("offsetSeconds", watch.offsetSeconds)
+    put(
+        "driftHistory",
+        watch.driftHistory.takeLast(MAX_DRIFT_SAMPLES).map { sample ->
+            buildMap<String, Any> {
+                put("timestampIso", sample.timestampIso)
+                put("driftSeconds", sample.driftSeconds)
+                sample.elapsedSinceLastSyncSeconds?.takeIf { it > 0L }?.let {
+                    put("elapsedSinceLastSyncSeconds", it)
+                }
+            }
+        },
+    )
 }
 
 fun mergeWatch(existing: SavedWatch, incoming: SavedWatch): SavedWatch {
@@ -39,6 +81,9 @@ fun mergeWatch(existing: SavedWatch, incoming: SavedWatch): SavedWatch {
         lastSyncedIso = incoming.lastSyncedIso ?: existing.lastSyncedIso,
         stalenessReminderDays = incoming.stalenessReminderDays ?: existing.stalenessReminderDays,
         companionPresenceEnabled = incoming.companionPresenceEnabled || existing.companionPresenceEnabled,
+        timeZoneId = incoming.timeZoneId ?: existing.timeZoneId,
+        offsetSeconds = if (incoming.offsetSeconds == 0) existing.offsetSeconds else incoming.offsetSeconds,
+        driftHistory = incoming.driftHistory.ifEmpty { existing.driftHistory }.takeLast(MAX_DRIFT_SAMPLES),
     )
 }
 

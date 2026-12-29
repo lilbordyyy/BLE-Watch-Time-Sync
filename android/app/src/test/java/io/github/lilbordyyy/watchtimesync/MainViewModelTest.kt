@@ -92,11 +92,22 @@ class MainViewModelTest {
             return watches.toList()
         }
 
-        override fun markSynced(address: String, timestampIso: String): List<SavedWatch> {
+        override fun markSynced(
+            address: String,
+            timestampIso: String,
+            driftSample: WatchDriftSample?,
+        ): List<SavedWatch> {
             callDispatchTags += "markSynced" to TaggingDispatcher.currentTag.get()
             for (i in watches.indices) {
                 if (watches[i].address.equals(address, ignoreCase = true)) {
-                    watches[i] = watches[i].copy(lastSyncedIso = timestampIso)
+                    watches[i] = watches[i].copy(
+                        lastSyncedIso = timestampIso,
+                        driftHistory = if (driftSample != null) {
+                            watches[i].driftHistory + driftSample
+                        } else {
+                            watches[i].driftHistory
+                        },
+                    )
                 }
             }
             return watches.toList()
@@ -201,11 +212,13 @@ class MainViewModelTest {
             address: String,
             driver: WatchDriver,
             nowProvider: () -> ZonedDateTime,
+            timeZoneId: String?,
+            offsetSeconds: Int,
             onStage: (SyncStage) -> Unit,
             onDriftSample: (Double) -> Unit,
         ): ZonedDateTime {
             syncCalls += address
-            policyTimes += nowProvider()
+            policyTimes += applyTimePolicy(nowProvider(), timeZoneId, offsetSeconds)
             stagesToEmit.forEach { stage ->
                 onStage(stage)
                 stageObserver?.invoke(stage)
@@ -878,6 +891,24 @@ class MainViewModelTest {
         vm.setCtsReferenceTimeInfoEnabled(true)
         assertEquals(listOf(true), cts.referenceInfoChanges)
         assertTrue(vm.uiState.value.ctsServerStatus.referenceTimeInfoEnabled)
+        vm.clearForTest()
+    }
+
+    @Test
+    fun companionPresenceUpdateByAddressNormalizesAndHandlesEmptyInitialList() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val watch = SavedWatch(fakeAddress1.uppercase(), "TANK T2", "kospet_tank_t2")
+        val repo = FakeWatchRepository(listOf(watch))
+        val vm = MainViewModel(FakeBleClient(), repo, mainDispatcher = base, ioDispatcher = base)
+        // Call immediately before initialLoadJob populates uiState.savedWatches
+        vm.updateCompanionPresenceByAddress(fakeAddress1.lowercase(), true)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.savedWatches.single().companionPresenceEnabled)
+
+        // Cancel / startObserving failure rolls back by address
+        vm.updateCompanionPresenceByAddress(fakeAddress1.lowercase(), false)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.savedWatches.single().companionPresenceEnabled)
         vm.clearForTest()
     }
 }

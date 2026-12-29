@@ -74,4 +74,52 @@ class WatchStoreJsonTest {
         assertEquals(-1.5, appended.driftHistory.last().driftSeconds, 0.001)
         assertEquals(86_400L, appended.driftHistory.last().elapsedSinceLastSyncSeconds)
     }
+
+    @Test
+    fun parseAndEncodeWatchesRoundTripsFullSchemaAndHandlesExplicitJsonNulls() {
+        val watch = SavedWatch(
+            address = "AA:BB:CC:DD:EE:01",
+            name = "Tank T2",
+            driverId = "kospet_tank_t2",
+            lastSyncedIso = "2026-05-10T10:00:00Z",
+            stalenessReminderDays = 7,
+            companionPresenceEnabled = true,
+            timeZoneId = "Asia/Tokyo",
+            offsetSeconds = 120,
+            driftHistory = listOf(
+                WatchDriftSample("2026-05-10T10:00:00Z", 2.5, elapsedSinceLastSyncSeconds = 86_400L),
+            ),
+        )
+        val encoded = WatchStore.encodeWatches(listOf(watch))
+        assertEquals(listOf(watch), WatchStore.parseWatches(encoded))
+
+        // Explicit JSON nulls must not decode as literal "null" strings; malformed entry is skipped.
+        val rawWithNullsAndBadEntry = """
+            [
+              {
+                "address": "AA:BB:CC:DD:EE:02",
+                "name": null,
+                "driverId": null,
+                "lastSyncedIso": null,
+                "timeZoneId": null,
+                "stalenessReminderDays": null,
+                "driftHistory": null
+              },
+              {
+                "name": "Missing Address"
+              },
+              "not-an-object"
+            ]
+        """.trimIndent()
+        val parsed = WatchStore.parseWatches(rawWithNullsAndBadEntry)
+        assertEquals(1, parsed.size)
+        val cleaned = parsed.single()
+        assertEquals("AA:BB:CC:DD:EE:02", cleaned.address)
+        assertEquals("(unnamed)", cleaned.name)
+        assertNull(cleaned.driverId)
+        assertNull(cleaned.lastSyncedIso)
+        assertNull(cleaned.timeZoneId)
+        assertNull(cleaned.stalenessReminderDays)
+        assertEquals(emptyList<WatchDriftSample>(), cleaned.driftHistory)
+    }
 }

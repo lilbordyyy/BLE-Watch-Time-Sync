@@ -26,8 +26,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import io.github.lilbordyyy.watchtimesync.ui.MainScreen
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private lateinit var viewModel: MainViewModel
@@ -39,27 +42,25 @@ class MainActivity : ComponentActivity() {
     private val companionAssociationLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val address = pendingCompanionWatchAddress
+        val address = pendingCompanionWatchAddress?.uppercase()
         pendingCompanionWatchAddress = null
         if (address == null) return@registerForActivityResult
-        val watch = viewModel.uiState.value.savedWatches.firstOrNull {
-            it.address.equals(address, ignoreCase = true)
-        } ?: return@registerForActivityResult
         if (result.resultCode == RESULT_OK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
-                CompanionDeviceHelper.startObserving(this, watch.address)
+                CompanionDeviceHelper.startObserving(this, address)
+                viewModel.updateCompanionPresenceByAddress(address, true)
             } catch (exception: SecurityException) {
-                viewModel.updateCompanionPresence(watch, false)
+                viewModel.updateCompanionPresenceByAddress(address, false)
                 viewModel.notifyAutomationError(exception.message ?: "Could not observe this watch")
             } catch (exception: IllegalArgumentException) {
-                viewModel.updateCompanionPresence(watch, false)
+                viewModel.updateCompanionPresenceByAddress(address, false)
                 viewModel.notifyAutomationError(exception.message ?: "Watch association was not found")
             } catch (exception: IllegalStateException) {
-                viewModel.updateCompanionPresence(watch, false)
+                viewModel.updateCompanionPresenceByAddress(address, false)
                 viewModel.notifyAutomationError(exception.message ?: "Companion presence is unavailable")
             }
         } else {
-            viewModel.updateCompanionPresence(watch, false)
+            viewModel.updateCompanionPresenceByAddress(address, false)
         }
     }
 
@@ -127,7 +128,11 @@ class MainActivity : ComponentActivity() {
                     onSyncWatch = { watch -> viewModel.syncWatch(watch) },
                     onInspectWatch = { watch -> viewModel.inspectWatch(watch) },
                     onRemoveWatch = { watch ->
-                        SyncTriggerStore(this).removeStalenessReminder(watch.address)
+                        if (viewModel.uiState.value.syncState.isBusy) return@MainScreen
+                        val appContext = applicationContext
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            SyncTriggerStore(appContext).removeStalenessReminder(watch.address)
+                        }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             try {
                                 CompanionDeviceHelper.stopObserving(this, watch.address)
@@ -179,6 +184,10 @@ class MainActivity : ComponentActivity() {
         hasPermissions = checkBlePermissions()
         requestTileUpdate()
         continuePendingSyncAllIfReady()
+        val appContext = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            SyncNotificationHelper.checkAndNotifyStalenessReminders(appContext)
+        }
     }
 
     override fun onStop() {
@@ -285,10 +294,11 @@ class MainActivity : ComponentActivity() {
 
     private fun changeCompanionPresence(watch: SavedWatch, enabled: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        viewModel.updateCompanionPresence(watch, enabled)
+        val normalizedAddress = watch.address.uppercase()
         if (!enabled) {
+            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
             try {
-                CompanionDeviceHelper.stopObserving(this, watch.address)
+                CompanionDeviceHelper.stopObserving(this, normalizedAddress)
             } catch (exception: SecurityException) {
                 viewModel.notifyAutomationError(
                     exception.message ?: "Could not stop companion presence observation",
@@ -305,26 +315,50 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (!hasPermissions) {
-            viewModel.updateCompanionPresence(watch, false)
+            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
             viewModel.notifyAutomationError("Grant Bluetooth permissions before associating a watch")
             return
         }
-        pendingCompanionWatchAddress = watch.address
+        pendingCompanionWatchAddress = normalizedAddress
         try {
             CompanionDeviceHelper.associate(
                 activity = this,
-                watch = watch,
+                watch = watch.copy(address = normalizedAddress),
                 onChooserIntent = ::launchCompanionChooser,
                 onAssociationFailure = { message ->
                     pendingCompanionWatchAddress = null
-                    viewModel.updateCompanionPresence(watch, false)
+                    viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
                     viewModel.notifyAutomationError(message)
+                },
+                onAssociationCreated = {
+                    runOnUiThread {
+                        if (pendingCompanionWatchAddress == normalizedAddress) {
+                            pendingCompanionWatchAddress = null
+                        }
+                        try {
+                            CompanionDeviceHelper.startObserving(this, normalizedAddress)
+                            viewModel.updateCompanionPresenceByAddress(normalizedAddress, true)
+                        } catch (exception: SecurityException) {
+                            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
+                            viewModel.notifyAutomationError(exception.message ?: "Could not observe this watch")
+                        } catch (exception: IllegalArgumentException) {
+                            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
+                            viewModel.notifyAutomationError(exception.message ?: "Watch association was not found")
+                        } catch (exception: IllegalStateException) {
+                            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
+                            viewModel.notifyAutomationError(exception.message ?: "Companion presence is unavailable")
+                        }
+                    }
                 },
             )
         } catch (exception: SecurityException) {
             pendingCompanionWatchAddress = null
-            viewModel.updateCompanionPresence(watch, false)
+            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
             viewModel.notifyAutomationError(exception.message ?: "Companion association was denied")
+        } catch (exception: IllegalArgumentException) {
+            pendingCompanionWatchAddress = null
+            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
+            viewModel.notifyAutomationError(exception.message ?: "Companion association failed")
         }
     }
 

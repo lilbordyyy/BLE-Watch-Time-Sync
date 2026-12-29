@@ -3,6 +3,10 @@ package io.github.lilbordyyy.watchtimesync
 import android.bluetooth.BluetoothGattCharacteristic
 import io.github.lilbordyyy.watchtimesync.ble.BleManager
 import io.github.lilbordyyy.watchtimesync.driver.StandardCtsDriver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -90,5 +94,26 @@ class StandardCtsDriverTest {
         val tooLate = ZonedDateTime.of(65536, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)
         assertTrue(runCatching { driver.encodeTimePayload(negativeYear) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(runCatching { driver.encodeTimePayload(tooLate) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun decodeTimePayloadRejectsInvalidLengthAndZeroMonthOrDay() {
+        assertTrue(runCatching { StandardCtsDriver.decodeTimePayload(ByteArray(9)) }.exceptionOrNull() is IllegalArgumentException)
+        val zeroMonth = byteArrayOf(0xEA.toByte(), 0x07, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01)
+        val zeroDay = byteArrayOf(0xEA.toByte(), 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01)
+        assertTrue(runCatching { StandardCtsDriver.decodeTimePayload(zeroMonth) }.isFailure)
+        assertTrue(runCatching { StandardCtsDriver.decodeTimePayload(zeroDay) }.isFailure)
+    }
+
+    @Test
+    fun optionalGattStepToleratesErrorsAndTimeoutsButRethrowsCancellation() = runTest {
+        BleManager.runOptionalGattStep { throw IllegalStateException("0x2A0F rejected") }
+        BleManager.runOptionalGattStep {
+            withTimeout(10L) { delay(500L) }
+        }
+        val cancelResult = runCatching {
+            BleManager.runOptionalGattStep { throw CancellationException("cancelled") }
+        }
+        assertTrue(cancelResult.exceptionOrNull() is CancellationException)
     }
 }

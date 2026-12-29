@@ -21,7 +21,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.time.Instant
-import java.time.format.DateTimeFormatter
+import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 
 @RequiresApi(Build.VERSION_CODES.S)
@@ -83,9 +83,24 @@ class WatchCompanionDeviceService : CompanionDeviceService() {
                 ) {
                     return@launch
                 }
-                val syncedAt = bleManager.syncTime(normalizedAddress, driver)
-                val timestamp = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-                watchStore.markSynced(normalizedAddress, timestamp)
+                syncWatchWithPolicy(
+                    watch = watch,
+                    driver = driver,
+                    nowProvider = { ZonedDateTime.now() },
+                    runSync = { addr, drv, nowProv, tzId, offSec, onDrift ->
+                        bleManager.syncTime(
+                            address = addr,
+                            driver = drv,
+                            nowProvider = nowProv,
+                            timeZoneId = tzId,
+                            offsetSeconds = offSec,
+                            onDriftSample = onDrift,
+                        )
+                    },
+                    persistSync = { addr, timestamp, sample ->
+                        watchStore.markSynced(addr, timestamp, sample)
+                    },
+                )
                 TimeChangeSyncReceiver.requestWidgetUpdate(applicationContext)
             } catch (exception: TimeoutCancellationException) {
                 Log.w(TAG, "Presence-triggered watch sync timed out", exception)

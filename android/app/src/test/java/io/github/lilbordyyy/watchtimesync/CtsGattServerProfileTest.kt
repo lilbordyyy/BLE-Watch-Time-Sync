@@ -1,6 +1,8 @@
 package io.github.lilbordyyy.watchtimesync
 
+import android.bluetooth.BluetoothGatt
 import io.github.lilbordyyy.watchtimesync.ble.CtsGattServerCoordinator
+import io.github.lilbordyyy.watchtimesync.ble.CtsGattServerManager
 import io.github.lilbordyyy.watchtimesync.ble.CtsGattServerProfile
 import io.github.lilbordyyy.watchtimesync.ble.CtsGattServerTransport
 import io.github.lilbordyyy.watchtimesync.ble.CtsLocalTimeInfo
@@ -258,5 +260,47 @@ class CtsGattServerProfileTest {
         )
         assertEquals(standardOffset, value.standardUtcOffset.toInt())
         assertEquals(daylightOffset, value.daylightSavingOffset.toInt())
+    }
+
+    @Test
+    fun toggleAddServiceFailureStopsServerAndStaleCallbackDoesNotClobber() {
+        val profile = CtsGattServerProfile()
+        profile.updateServerState(running = true, advertising = true, message = "Running")
+        var stopCalls = 0
+        CtsGattServerManager.handleToggleAddServiceFailure(
+            stopServer = { stopCalls++ },
+            profile = profile,
+        )
+        assertEquals(1, stopCalls)
+        assertFalse(profile.status.value.isRunning)
+        assertFalse(profile.status.value.isAdvertising)
+        assertEquals("Could not update CTS service", profile.status.value.statusMessage)
+
+        // Stale onServiceAdded from previous server instance must not stop the new server.
+        profile.updateServerState(running = true, advertising = false, message = "Running")
+        var staleStops = 0
+        val handledStale = CtsGattServerManager.handleServiceAddedFailure(
+            isActiveServer = false,
+            status = BluetoothGatt.GATT_FAILURE,
+            serviceUuid = StandardCtsDriver.SERVICE_UUID,
+            stopServer = { staleStops++ },
+            profile = profile,
+        )
+        assertFalse(handledStale)
+        assertEquals(0, staleStops)
+        assertTrue(profile.status.value.isRunning)
+
+        // Active server failure stops cleanly.
+        var activeStops = 0
+        val handledActive = CtsGattServerManager.handleServiceAddedFailure(
+            isActiveServer = true,
+            status = BluetoothGatt.GATT_FAILURE,
+            serviceUuid = StandardCtsDriver.SERVICE_UUID,
+            stopServer = { activeStops++ },
+            profile = profile,
+        )
+        assertTrue(handledActive)
+        assertEquals(1, activeStops)
+        assertFalse(profile.status.value.isRunning)
     }
 }

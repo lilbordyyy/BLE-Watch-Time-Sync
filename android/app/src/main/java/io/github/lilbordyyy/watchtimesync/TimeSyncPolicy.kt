@@ -1,11 +1,14 @@
 package io.github.lilbordyyy.watchtimesync
 
+import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
+import io.github.lilbordyyy.watchtimesync.driver.WatchDriver
 import kotlinx.coroutines.delay
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
@@ -15,6 +18,60 @@ data class WatchDriftSample(
     val driftSeconds: Double,
     val elapsedSinceLastSyncSeconds: Long? = null,
 )
+
+data class SyncWithPolicyResult(
+    val actualSyncedAt: ZonedDateTime,
+    val targetTime: ZonedDateTime,
+    val timestampIso: String,
+    val driftSample: WatchDriftSample? = null,
+)
+
+suspend fun syncWatchWithPolicy(
+    watch: SavedWatch,
+    driver: WatchDriver,
+    nowProvider: () -> ZonedDateTime = { ZonedDateTime.now() },
+    runSync: suspend (
+        address: String,
+        driver: WatchDriver,
+        nowProvider: () -> ZonedDateTime,
+        timeZoneId: String?,
+        offsetSeconds: Int,
+        onDriftSample: (Double) -> Unit,
+    ) -> ZonedDateTime,
+    persistSync: suspend (
+        address: String,
+        timestampIso: String,
+        driftSample: WatchDriftSample?,
+    ) -> Unit,
+): SyncWithPolicyResult {
+    var preSyncDrift: Double? = null
+    val previousSyncInstant = parseIsoInstantOrNull(watch.lastSyncedIso)
+    val actualSyncedAt = runSync(
+        watch.address,
+        driver,
+        nowProvider,
+        watch.timeZoneId,
+        watch.offsetSeconds,
+    ) { drift -> preSyncDrift = drift }
+    val timestampIso = actualSyncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+    val driftSample = preSyncDrift?.let { drift ->
+        val elapsed = previousSyncInstant?.let {
+            Duration.between(it, actualSyncedAt.toInstant()).seconds
+        }?.takeIf { it > 0L }
+        WatchDriftSample(
+            timestampIso = timestampIso,
+            driftSeconds = drift,
+            elapsedSinceLastSyncSeconds = elapsed,
+        )
+    }
+    persistSync(watch.address, timestampIso, driftSample)
+    return SyncWithPolicyResult(
+        actualSyncedAt = actualSyncedAt,
+        targetTime = applyTimePolicy(actualSyncedAt, watch.timeZoneId, watch.offsetSeconds),
+        timestampIso = timestampIso,
+        driftSample = driftSample,
+    )
+}
 
 fun validateTimeZoneId(timeZoneId: String?): ZoneId {
     val value = timeZoneId?.trim().orEmpty()

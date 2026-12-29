@@ -21,17 +21,7 @@ class WatchSyncWidgetProvider : AppWidgetProvider() {
                 watch.driverId?.let { DriverRegistry.findById(it)?.canWriteSafely() } == true
             },
         )
-        val triggerStore = SyncTriggerStore(context)
-        findStaleWatches(watches, now).forEach { watch ->
-            if (shouldPostStalenessReminder(
-                    watch = watch,
-                    nowEpochSeconds = now,
-                    lastReminderEpochSeconds = triggerStore.lastStalenessReminderEpochSeconds(watch.address),
-                ) && SyncNotificationHelper.postStalenessReminder(context, watch)
-            ) {
-                triggerStore.recordStalenessReminder(watch.address, now)
-            }
-        }
+        SyncNotificationHelper.checkAndNotifyStalenessReminders(context, now)
 
         val displayLines = policyState.watchLines.ifEmpty { listOf("No saved watches") }
         appWidgetIds.forEach { id ->

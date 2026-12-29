@@ -11,6 +11,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
+import io.github.lilbordyyy.watchtimesync.data.WatchStore
+import java.time.Instant
 
 object SyncNotificationHelper {
     private const val CHANNEL_ID = "sync_reminders"
@@ -21,15 +23,36 @@ object SyncNotificationHelper {
         context = context,
         id = TIMEZONE_NOTIFICATION_ID,
         title = "Watch time may need updating",
-        message = "Your time zone or clock changed. Sync your saved watches.",
+        message = "Your time zone or daylight-saving offset changed. Sync your saved watches.",
     )
 
     fun postStalenessReminder(context: Context, watch: SavedWatch): Boolean = post(
         context = context,
-        id = STALENESS_NOTIFICATION_ID_BASE + watch.address.hashCode().and(0x7fff),
+        id = STALENESS_NOTIFICATION_ID_BASE + watch.address.uppercase().hashCode().and(0x7fff),
         title = "Time sync reminder",
         message = "${watch.name} has not been synced recently.",
     )
+
+    fun checkAndNotifyStalenessReminders(
+        context: Context,
+        nowEpochSeconds: Long = Instant.now().epochSecond,
+    ): Int {
+        val watches = WatchStore(context).loadWatches()
+        val triggerStore = SyncTriggerStore(context)
+        var posted = 0
+        findStaleWatches(watches, nowEpochSeconds).forEach { watch ->
+            if (shouldPostStalenessReminder(
+                    watch = watch,
+                    nowEpochSeconds = nowEpochSeconds,
+                    lastReminderEpochSeconds = triggerStore.lastStalenessReminderEpochSeconds(watch.address),
+                ) && postStalenessReminder(context, watch)
+            ) {
+                triggerStore.recordStalenessReminder(watch.address, nowEpochSeconds)
+                posted++
+            }
+        }
+        return posted
+    }
 
     private fun post(context: Context, id: Int, title: String, message: String): Boolean {
         if (!notificationsAllowed(context)) return false
