@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import secrets
 import struct
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -12,9 +10,10 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from ble_watch_timesync.driver import WatchDriver, require_aware_datetime
-from ble_watch_timesync.time_policy import align_to_second_boundary
 
 if TYPE_CHECKING:
+    import asyncio
+
     from bleak import BleakClient
 
 _MAGIC = 0xAB
@@ -33,16 +32,25 @@ _KEY_SESSION = 0x02
 _FLAG_CREATE = 0x20
 
 
-def crc16_arc(data: bytes) -> int:
+def _make_crc16_arc_table() -> tuple[int, ...]:
+    table = []
+    for byte in range(256):
+        crc = byte
+        for _ in range(8):
+            crc = ((crc >> 1) ^ 0xA001) if (crc & 1) else (crc >> 1)
+        table.append(crc)
+    return tuple(table)
+
+
+_CRC16_ARC_TABLE: tuple[int, ...] = _make_crc16_arc_table()
+
+
+def crc16_arc(data: bytes | bytearray | memoryview) -> int:
     """Compute CRC-16/ARC (IBM): reflected poly 0xA001, init 0x0000, no final XOR."""
+    table = _CRC16_ARC_TABLE
     crc = 0x0000
     for byte in data:
-        crc ^= byte
-        for _ in range(8):
-            if crc & 0x0001:
-                crc = (crc >> 1) ^ 0xA001
-            else:
-                crc >>= 1
+        crc = (crc >> 8) ^ table[(crc ^ byte) & 0xFF]
     return crc & 0xFFFF
 
 
@@ -218,9 +226,15 @@ class SmFitDom3Driver(WatchDriver):
         identity_timeout: float = 20.0,
         align_second: bool = True,
         now_provider: Callable[[], datetime] | None = None,
-        sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        sleeper: Callable[[float], Awaitable[None]] | None = None,
     ) -> bytes:
         """Enable notifications, complete SESSION/IDENTITY handshake, then sync TZ + TIME."""
+        import asyncio
+        import secrets
+
+        from ble_watch_timesync.time_policy import align_to_second_boundary
+
+        effective_sleeper = asyncio.sleep if sleeper is None else sleeper
         self.last_session_id = None
         self.last_synced_at = None
         queue: asyncio.Queue[bytes] = asyncio.Queue()
@@ -282,7 +296,7 @@ class SmFitDom3Driver(WatchDriver):
             if align_second and self.align_to_second_boundary:
                 synced_dt = await align_to_second_boundary(
                     synced_dt,
-                    sleeper=sleeper,
+                    sleeper=effective_sleeper,
                     now_provider=now_provider,
                 )
             self.last_synced_at = synced_dt

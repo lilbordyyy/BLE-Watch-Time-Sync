@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import binascii
+import math
 import re
 import struct
 from collections.abc import Sequence
@@ -83,17 +85,15 @@ _ENCODING_BASE_SCORE: dict[str, int] = {
 }
 
 
+_UINT16_BE = struct.Struct(">H")
+_UINT16_LE = struct.Struct("<H")
+_UINT32_BE = struct.Struct(">I")
+_UINT32_LE = struct.Struct("<I")
+
+
 def crc16_ccitt_false(data: bytes | bytearray | memoryview) -> int:
     """Compute CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflect, no final XOR."""
-    crc = 0xFFFF
-    for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            if crc & 0x8000:
-                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
-            else:
-                crc = (crc << 1) & 0xFFFF
-    return crc
+    return binascii.crc_hqx(data, 0xFFFF)
 
 
 def sum8(data: bytes | bytearray | memoryview) -> int:
@@ -226,58 +226,98 @@ def detect_checksum_hints(
     # 1) Trailing 2-byte CRC-16 covering payload[start : n - 2]
     if ts_end <= n - 2:
         field_pos = n - 2
-        be_val = struct.unpack_from(">H", payload, field_pos)[0]
-        le_val = struct.unpack_from("<H", payload, field_pos)[0]
+        be_val = _UINT16_BE.unpack_from(payload, field_pos)[0]
+        le_val = _UINT16_LE.unpack_from(payload, field_pos)[0]
         for algo_name, algo_fn in crc16_algos:
-            for endian, stored in (("BE", be_val), ("LE", le_val)):
-                for start in (0, 1, 2):
-                    if start > ts_offset or field_pos - start < 3:
-                        continue
-                    if algo_fn(payload[start:field_pos]) == stored:
-                        key = (algo_name, endian, field_pos)
-                        if key not in seen_keys:
-                            seen_keys.add(key)
-                            hints.append(
-                                ChecksumHint(
-                                    algorithm=algo_name,
-                                    endianness=endian,
-                                    offset=field_pos,
-                                    length=2,
-                                    data_start=start,
-                                    data_end=field_pos,
-                                    value=stored,
-                                )
+            matched_be = False
+            matched_le = False
+            for start in (0, 1, 2):
+                if start > ts_offset or field_pos - start < 3:
+                    continue
+                crc_val = algo_fn(payload[start:field_pos])
+                if not matched_be and crc_val == be_val:
+                    matched_be = True
+                    key = (algo_name, "BE", field_pos)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        hints.append(
+                            ChecksumHint(
+                                algorithm=algo_name,
+                                endianness="BE",
+                                offset=field_pos,
+                                length=2,
+                                data_start=start,
+                                data_end=field_pos,
+                                value=be_val,
                             )
-                        break
+                        )
+                if not matched_le and crc_val == le_val:
+                    matched_le = True
+                    key = (algo_name, "LE", field_pos)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        hints.append(
+                            ChecksumHint(
+                                algorithm=algo_name,
+                                endianness="LE",
+                                offset=field_pos,
+                                length=2,
+                                data_start=start,
+                                data_end=field_pos,
+                                value=le_val,
+                            )
+                        )
+                if matched_be and matched_le:
+                    break
 
     # 2) Header-embedded 2-byte CRC-16 covering payload[field_pos + 2 : end] (e.g., SMA BLE v3)
     max_hdr_pos = min(ts_offset - 2, 8)
     for field_pos in range(0, max_hdr_pos + 1):
         data_start = field_pos + 2
-        be_val = struct.unpack_from(">H", payload, field_pos)[0]
-        le_val = struct.unpack_from("<H", payload, field_pos)[0]
+        be_val = _UINT16_BE.unpack_from(payload, field_pos)[0]
+        le_val = _UINT16_LE.unpack_from(payload, field_pos)[0]
         end_candidates = (n, n - 1) if ts_end <= n - 1 else (n,)
         for algo_name, algo_fn in crc16_algos:
-            for endian, stored in (("BE", be_val), ("LE", le_val)):
-                for data_end in end_candidates:
-                    if data_end - data_start < 3:
-                        continue
-                    if algo_fn(payload[data_start:data_end]) == stored:
-                        key = (algo_name, endian, field_pos)
-                        if key not in seen_keys:
-                            seen_keys.add(key)
-                            hints.append(
-                                ChecksumHint(
-                                    algorithm=algo_name,
-                                    endianness=endian,
-                                    offset=field_pos,
-                                    length=2,
-                                    data_start=data_start,
-                                    data_end=data_end,
-                                    value=stored,
-                                )
+            matched_be = False
+            matched_le = False
+            for data_end in end_candidates:
+                if data_end - data_start < 3:
+                    continue
+                crc_val = algo_fn(payload[data_start:data_end])
+                if not matched_be and crc_val == be_val:
+                    matched_be = True
+                    key = (algo_name, "BE", field_pos)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        hints.append(
+                            ChecksumHint(
+                                algorithm=algo_name,
+                                endianness="BE",
+                                offset=field_pos,
+                                length=2,
+                                data_start=data_start,
+                                data_end=data_end,
+                                value=be_val,
                             )
-                        break
+                        )
+                if not matched_le and crc_val == le_val:
+                    matched_le = True
+                    key = (algo_name, "LE", field_pos)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        hints.append(
+                            ChecksumHint(
+                                algorithm=algo_name,
+                                endianness="LE",
+                                offset=field_pos,
+                                length=2,
+                                data_start=data_start,
+                                data_end=data_end,
+                                value=le_val,
+                            )
+                        )
+                if matched_be and matched_le:
+                    break
 
     # 3) Trailing 1-byte checksums (sum8 / xor8) covering payload[start : n - 1]
     has_trailing_crc16 = any(h.offset == n - 2 and h.length == 2 for h in hints)
@@ -461,8 +501,44 @@ def _find_packet_matches(
         )
 
     # 1) uint16 BE / LE Y M D h m s (7 bytes)
-    if n >= 7:
+    # 2) year-2000 uint8 Y M D h m s (6 bytes) and BCD YY MM DD HH mm ss (6 bytes)
+    # Precompute reachable UTC wall-time window to skip non-matching years/months immediately.
+    min_wall_off = min(wall_offsets)
+    max_wall_off = max(wall_offsets)
+    min_wall_epoch = pkt_epoch + min_wall_off * 60 - tolerance_seconds
+    max_wall_epoch = pkt_epoch + max_wall_off * 60 + tolerance_seconds
+    wall_min_year = max(
+        MIN_YEAR,
+        (_UNIX_EPOCH + timedelta(seconds=max(0.0, min_wall_epoch))).year,
+    )
+    wall_max_year = min(
+        MAX_YEAR,
+        (_UNIX_EPOCH + timedelta(seconds=min(float(_MAX_EPOCH), max_wall_epoch))).year,
+    )
+    valid_y_be: set[int] = set()
+    valid_y_le: set[int] = set()
+    valid_y2k: set[int] = set()
+    valid_bcd_y: set[int] = set()
+    for yr in range(wall_min_year, wall_max_year + 1):
+        valid_y_be.add(yr)
+        valid_y_le.add(yr)
+        y2k = yr - 2000
+        if 0 <= y2k <= 100:
+            valid_y2k.add(y2k)
+            if y2k <= 99:
+                valid_bcd_y.add(((y2k // 10) << 4) | (y2k % 10))
+
+    if n >= 7 and valid_y_be:
+        y_be_hi_set = {y >> 8 for y in valid_y_be}
+        y_le_lo_set = {y & 0xFF for y in valid_y_le}
         for i in range(n - 6):
+            b0 = payload[i]
+            b1 = payload[i + 1]
+            # Fast-reject before touching month/day/time bytes unless year prefix matches.
+            is_be_cand = b0 in y_be_hi_set and ((b0 << 8) | b1) in valid_y_be
+            is_le_cand = b0 in y_le_lo_set and (b0 | (b1 << 8)) in valid_y_le
+            if not (is_be_cand or is_le_cand):
+                continue
             m, d, hh, mi, ss = (
                 payload[i + 2],
                 payload[i + 3],
@@ -472,51 +548,54 @@ def _find_packet_matches(
             )
             if not (1 <= m <= 12 and 1 <= d <= 31 and hh <= 23 and mi <= 59 and ss <= 59):
                 continue
-            y_be = (payload[i] << 8) | payload[i + 1]
-            dt_be = _try_datetime(y_be, m, d, hh, mi, ss)
-            if dt_be is not None:
-                diff = (dt_be.replace(tzinfo=UTC) - capture_utc).total_seconds()
-                matched = _match_best_offset(diff, wall_offsets, tolerance_seconds)
-                if matched is not None:
-                    tz_min, delta = matched
-                    _add_candidate(
-                        "uint16_be_ymdhms",
-                        i,
-                        7,
-                        dt_be.replace(tzinfo=timezone(timedelta(minutes=tz_min))),
-                        tz_min,
-                        delta,
-                    )
+            if is_be_cand:
+                y_be = (b0 << 8) | b1
+                dt_be = _try_datetime(y_be, m, d, hh, mi, ss)
+                if dt_be is not None:
+                    diff = (dt_be.replace(tzinfo=UTC) - capture_utc).total_seconds()
+                    matched = _match_best_offset(diff, wall_offsets, tolerance_seconds)
+                    if matched is not None:
+                        tz_min, delta = matched
+                        _add_candidate(
+                            "uint16_be_ymdhms",
+                            i,
+                            7,
+                            dt_be.replace(tzinfo=timezone(timedelta(minutes=tz_min))),
+                            tz_min,
+                            delta,
+                        )
+            if is_le_cand:
+                y_le = b0 | (b1 << 8)
+                dt_le = _try_datetime(y_le, m, d, hh, mi, ss)
+                if dt_le is not None:
+                    diff = (dt_le.replace(tzinfo=UTC) - capture_utc).total_seconds()
+                    matched = _match_best_offset(diff, wall_offsets, tolerance_seconds)
+                    if matched is not None:
+                        tz_min, delta = matched
+                        _add_candidate(
+                            "uint16_le_ymdhms",
+                            i,
+                            7,
+                            dt_le.replace(tzinfo=timezone(timedelta(minutes=tz_min))),
+                            tz_min,
+                            delta,
+                        )
 
-            y_le = payload[i] | (payload[i + 1] << 8)
-            dt_le = _try_datetime(y_le, m, d, hh, mi, ss)
-            if dt_le is not None:
-                diff = (dt_le.replace(tzinfo=UTC) - capture_utc).total_seconds()
-                matched = _match_best_offset(diff, wall_offsets, tolerance_seconds)
-                if matched is not None:
-                    tz_min, delta = matched
-                    _add_candidate(
-                        "uint16_le_ymdhms",
-                        i,
-                        7,
-                        dt_le.replace(tzinfo=timezone(timedelta(minutes=tz_min))),
-                        tz_min,
-                        delta,
-                    )
-
-    # 2) year-2000 uint8 Y M D h m s (6 bytes) and BCD YY MM DD HH mm ss (6 bytes)
-    if n >= 6:
+    if n >= 6 and (valid_y2k or valid_bcd_y):
         for i in range(n - 5):
-            b0, b1, b2, b3, b4, b5 = (
-                payload[i],
+            b0 = payload[i]
+            is_y2k = b0 in valid_y2k
+            is_bcd = b0 in valid_bcd_y
+            if not (is_y2k or is_bcd):
+                continue
+            b1, b2, b3, b4, b5 = (
                 payload[i + 1],
                 payload[i + 2],
                 payload[i + 3],
                 payload[i + 4],
                 payload[i + 5],
             )
-            # year-2000 binary uint8
-            if b0 <= 100 and 1 <= b1 <= 12 and 1 <= b2 <= 31 and b3 <= 23 and b4 <= 59 and b5 <= 59:
+            if is_y2k and 1 <= b1 <= 12 and 1 <= b2 <= 31 and b3 <= 23 and b4 <= 59 and b5 <= 59:
                 dt_y2k = _try_datetime(2000 + b0, b1, b2, b3, b4, b5)
                 if dt_y2k is not None:
                     diff = (dt_y2k.replace(tzinfo=UTC) - capture_utc).total_seconds()
@@ -531,60 +610,110 @@ def _find_packet_matches(
                             tz_min,
                             delta,
                         )
-
-            # BCD YY MM DD HH mm ss
-            d0 = _BCD_DECODE[b0]
-            d1 = _BCD_DECODE[b1]
-            d2 = _BCD_DECODE[b2]
-            d3 = _BCD_DECODE[b3]
-            d4 = _BCD_DECODE[b4]
-            d5 = _BCD_DECODE[b5]
-            if (
-                d0 >= 0
-                and 1 <= d1 <= 12
-                and 1 <= d2 <= 31
-                and 0 <= d3 <= 23
-                and 0 <= d4 <= 59
-                and 0 <= d5 <= 59
-            ):
-                dt_bcd = _try_datetime(2000 + d0, d1, d2, d3, d4, d5)
-                if dt_bcd is not None:
-                    diff = (dt_bcd.replace(tzinfo=UTC) - capture_utc).total_seconds()
-                    matched = _match_best_offset(diff, wall_offsets, tolerance_seconds)
-                    if matched is not None:
-                        tz_min, delta = matched
-                        _add_candidate(
-                            "bcd_y2k_ymdhms",
-                            i,
-                            6,
-                            dt_bcd.replace(tzinfo=timezone(timedelta(minutes=tz_min))),
-                            tz_min,
-                            delta,
-                        )
+            if is_bcd:
+                d0 = _BCD_DECODE[b0]
+                d1 = _BCD_DECODE[b1]
+                d2 = _BCD_DECODE[b2]
+                d3 = _BCD_DECODE[b3]
+                d4 = _BCD_DECODE[b4]
+                d5 = _BCD_DECODE[b5]
+                if (
+                    d0 >= 0
+                    and 1 <= d1 <= 12
+                    and 1 <= d2 <= 31
+                    and 0 <= d3 <= 23
+                    and 0 <= d4 <= 59
+                    and 0 <= d5 <= 59
+                ):
+                    dt_bcd = _try_datetime(2000 + d0, d1, d2, d3, d4, d5)
+                    if dt_bcd is not None:
+                        diff = (dt_bcd.replace(tzinfo=UTC) - capture_utc).total_seconds()
+                        matched = _match_best_offset(diff, wall_offsets, tolerance_seconds)
+                        if matched is not None:
+                            tz_min, delta = matched
+                            _add_candidate(
+                                "bcd_y2k_ymdhms",
+                                i,
+                                6,
+                                dt_bcd.replace(tzinfo=timezone(timedelta(minutes=tz_min))),
+                                tz_min,
+                                delta,
+                            )
 
     # 3) uint32 LE / BE Unix epoch seconds (UTC and local-shifted)
-    for i in range(n - 3):
-        val_le = struct.unpack_from("<I", payload, i)[0]
-        if _MIN_EPOCH <= val_le <= _MAX_EPOCH:
-            matched = _match_best_offset(val_le - pkt_epoch, epoch_offsets, tolerance_seconds)
-            if matched is not None:
-                tz_min, delta = matched
-                enc = "uint32_le_epoch_utc" if tz_min == 0 else "uint32_le_epoch_local"
-                decoded = (_UNIX_EPOCH + timedelta(seconds=val_le)).replace(
-                    tzinfo=timezone(timedelta(minutes=tz_min))
-                )
-                _add_candidate(enc, i, 4, decoded, tz_min, delta)
+    min_ep_off = min(epoch_offsets)
+    max_ep_off = max(epoch_offsets)
+    epoch_min = max(_MIN_EPOCH, math.floor(pkt_epoch + min_ep_off * 60 - tolerance_seconds))
+    epoch_max = min(_MAX_EPOCH, math.ceil(pkt_epoch + max_ep_off * 60 + tolerance_seconds))
+    if epoch_min <= epoch_max:
+        hi_min = epoch_min >> 16
+        hi_max = epoch_max >> 16
+        if hi_max - hi_min <= 4:
+            # C-level bytes.find() scan for each reachable high-16-bit epoch word.
+            for hi16 in range(hi_min, hi_max + 1):
+                be_prefix = _UINT16_BE.pack(hi16)
+                le_suffix = _UINT16_LE.pack(hi16)
+                pos = payload.find(be_prefix)
+                while pos != -1 and pos <= n - 4:
+                    val_be = _UINT32_BE.unpack_from(payload, pos)[0]
+                    if epoch_min <= val_be <= epoch_max:
+                        matched = _match_best_offset(
+                            val_be - pkt_epoch, epoch_offsets, tolerance_seconds
+                        )
+                        if matched is not None:
+                            tz_min, delta = matched
+                            enc = "uint32_be_epoch_utc" if tz_min == 0 else "uint32_be_epoch_local"
+                            decoded = (_UNIX_EPOCH + timedelta(seconds=val_be)).replace(
+                                tzinfo=timezone(timedelta(minutes=tz_min))
+                            )
+                            _add_candidate(enc, pos, 4, decoded, tz_min, delta)
+                    pos = payload.find(be_prefix, pos + 1)
 
-        val_be = struct.unpack_from(">I", payload, i)[0]
-        if _MIN_EPOCH <= val_be <= _MAX_EPOCH:
-            matched = _match_best_offset(val_be - pkt_epoch, epoch_offsets, tolerance_seconds)
-            if matched is not None:
-                tz_min, delta = matched
-                enc = "uint32_be_epoch_utc" if tz_min == 0 else "uint32_be_epoch_local"
-                decoded = (_UNIX_EPOCH + timedelta(seconds=val_be)).replace(
-                    tzinfo=timezone(timedelta(minutes=tz_min))
-                )
-                _add_candidate(enc, i, 4, decoded, tz_min, delta)
+                pos = payload.find(le_suffix, 2)
+                while pos != -1 and pos <= n - 2:
+                    start = pos - 2
+                    val_le = _UINT32_LE.unpack_from(payload, start)[0]
+                    if epoch_min <= val_le <= epoch_max:
+                        matched = _match_best_offset(
+                            val_le - pkt_epoch, epoch_offsets, tolerance_seconds
+                        )
+                        if matched is not None:
+                            tz_min, delta = matched
+                            enc = "uint32_le_epoch_utc" if tz_min == 0 else "uint32_le_epoch_local"
+                            decoded = (_UNIX_EPOCH + timedelta(seconds=val_le)).replace(
+                                tzinfo=timezone(timedelta(minutes=tz_min))
+                            )
+                            _add_candidate(enc, start, 4, decoded, tz_min, delta)
+                    pos = payload.find(le_suffix, pos + 1)
+        else:
+            unpack_u32_le = _UINT32_LE.unpack_from
+            unpack_u32_be = _UINT32_BE.unpack_from
+            for i in range(n - 3):
+                val_le = unpack_u32_le(payload, i)[0]
+                if epoch_min <= val_le <= epoch_max:
+                    matched = _match_best_offset(
+                        val_le - pkt_epoch, epoch_offsets, tolerance_seconds
+                    )
+                    if matched is not None:
+                        tz_min, delta = matched
+                        enc = "uint32_le_epoch_utc" if tz_min == 0 else "uint32_le_epoch_local"
+                        decoded = (_UNIX_EPOCH + timedelta(seconds=val_le)).replace(
+                            tzinfo=timezone(timedelta(minutes=tz_min))
+                        )
+                        _add_candidate(enc, i, 4, decoded, tz_min, delta)
+
+                val_be = unpack_u32_be(payload, i)[0]
+                if epoch_min <= val_be <= epoch_max:
+                    matched = _match_best_offset(
+                        val_be - pkt_epoch, epoch_offsets, tolerance_seconds
+                    )
+                    if matched is not None:
+                        tz_min, delta = matched
+                        enc = "uint32_be_epoch_utc" if tz_min == 0 else "uint32_be_epoch_local"
+                        decoded = (_UNIX_EPOCH + timedelta(seconds=val_be)).replace(
+                            tzinfo=timezone(timedelta(minutes=tz_min))
+                        )
+                        _add_candidate(enc, i, 4, decoded, tz_min, delta)
 
     # 4) ASCII ISO-8601
     if n >= 19:
