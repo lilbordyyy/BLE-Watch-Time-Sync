@@ -18,6 +18,7 @@ Offline Android app for BLE watch time sync and GATT inspection. No vendor cloud
 - `ACCESS_FINE_LOCATION` (`maxSdkVersion="30"`)
 - `BLUETOOTH_SCAN` (`usesPermissionFlags="neverForLocation"`)
 - `BLUETOOTH_CONNECT`
+- `BLUETOOTH_ADVERTISE` is requested only when the user starts optional CTS advertising.
 - Explicitly NO `android.permission.INTERNET` (enforced in CI)
 
 ## Pluggable Driver Contract (`WatchDriver`)
@@ -49,3 +50,4 @@ Live time-sync writes are allowed for `VERIFIED`, `PUBLIC_SPEC`, and `INFERRED` 
 - Sync reports connection, notification, watch-pairing, and time-writing stages. Sync All processes safely writable saved watches in order, skips pending or unmatched watches, and records each successful timestamp.
 - Sync All is available in the app, from a Quick Settings tile, and as a launcher shortcut. The tile opens the foreground activity; it does not run BLE work in the background.
 - GATT Inspector formats a shareable report with the device MAC address redacted by default (`REDACTED`), listing service UUIDs, characteristic UUIDs, properties, descriptors, and whether `0x1805` (CTS) or `0x180F` (Battery) is present.
+- The optional foreground-only CTS Time Server exposes `0x1805` (`0x2A2B` Current Time and `0x2A0F` Local Time Information). Watches can subscribe to time notifications, and the app can push time while the server is active. The server stops when the app leaves the foreground; it does not use a background service or WorkManager.

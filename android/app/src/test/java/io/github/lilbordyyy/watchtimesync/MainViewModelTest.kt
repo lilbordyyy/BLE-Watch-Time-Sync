@@ -3,6 +3,8 @@
 package io.github.lilbordyyy.watchtimesync
 
 import io.github.lilbordyyy.watchtimesync.ble.GattInspectionReport
+import io.github.lilbordyyy.watchtimesync.ble.CtsServerController
+import io.github.lilbordyyy.watchtimesync.ble.CtsServerStatus
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.ble.ScanResultItem
 import io.github.lilbordyyy.watchtimesync.ble.SyncStage
@@ -15,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -112,6 +115,7 @@ class MainViewModelTest {
                 services = emptyList(),
             )
         }
+
         var syncHandler: suspend (String, WatchDriver) -> ZonedDateTime = { _, _ ->
             ZonedDateTime.of(2026, 5, 13, 12, 0, 0, 0, ZoneOffset.UTC)
         }
@@ -145,6 +149,41 @@ class MainViewModelTest {
                 stageObserver?.invoke(stage)
             }
             return syncHandler(address, driver)
+        }
+    }
+
+    private class FakeCtsServerController : CtsServerController {
+        override val status = MutableStateFlow(CtsServerStatus())
+        val starts = mutableListOf<Boolean>()
+        var stops = 0
+        var pushes = 0
+        var permissionDenials = 0
+
+        override fun start(advertise: Boolean) {
+            starts += advertise
+            status.value = CtsServerStatus(
+                isRunning = true,
+                isAdvertising = advertise,
+                statusMessage = if (advertise) "Running and advertising" else "Running",
+            )
+        }
+
+        override fun stop() {
+            stops++
+            status.value = CtsServerStatus()
+        }
+
+        override fun pushTimeNotification() {
+            pushes++
+        }
+
+        override fun onPermissionDenied() {
+            permissionDenials++
+            status.value = CtsServerStatus(
+                isRunning = false,
+                isAdvertising = false,
+                statusMessage = "Bluetooth Connect permission denied",
+            )
         }
     }
 
@@ -639,5 +678,41 @@ class MainViewModelTest {
         vm.clearForTest()
         advanceUntilIdle()
         assertTrue(cancelled)
+    }
+
+    @Test
+    fun ctsServerLifecycleIsForwardedAndStoppedWhenViewModelClears() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val ble = FakeBleClient()
+        val ctsServer = FakeCtsServerController()
+        val vm = MainViewModel(
+            bleClient = ble,
+            watchRepository = FakeWatchRepository(),
+            mainDispatcher = base,
+            ioDispatcher = base,
+            ctsServerController = ctsServer,
+        )
+        advanceUntilIdle()
+
+        ble.bluetoothReady = false
+        vm.startCtsServer(advertise = true)
+        assertTrue(ctsServer.starts.isEmpty())
+        assertEquals("Enable Bluetooth first", vm.uiState.value.ctsServerStatus.statusMessage)
+        ble.bluetoothReady = true
+
+        vm.startCtsServer(advertise = false)
+        runCurrent()
+        assertEquals(listOf(false), ctsServer.starts)
+        assertTrue(vm.uiState.value.ctsServerStatus.isRunning)
+        assertEquals(false, vm.uiState.value.ctsServerStatus.isAdvertising)
+
+        vm.pushCtsTimeNotification()
+        assertEquals(1, ctsServer.pushes)
+        vm.onCtsServerPermissionDenied()
+        assertEquals(1, ctsServer.permissionDenials)
+        assertEquals("Bluetooth Connect permission denied", vm.uiState.value.ctsServerStatus.statusMessage)
+
+        vm.clearForTest()
+        assertEquals(1, ctsServer.stops)
     }
 }
