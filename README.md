@@ -33,7 +33,7 @@ Automation is local to the phone. Periodic staleness checks run via the Home Scr
 
 **Android App (`Watch TimeSync`):** Download the latest APK from [GitHub Releases](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases) (or `watch-timesync-debug-apk` from GitHub Actions runs). Note: published CI APKs are currently **debug builds** (no release signing keystore is configured in GitHub Secrets yet).
 
-**Supported Watches (`v1.0.1`):**
+**Supported Watches (`v1.1.0`):**
 
 | Watch / Protocol | Driver ID | Confidence | Notes |
 | --- | --- | --- | --- |
