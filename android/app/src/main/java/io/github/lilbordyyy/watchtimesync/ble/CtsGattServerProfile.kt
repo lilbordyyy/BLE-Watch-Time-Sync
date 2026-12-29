@@ -74,14 +74,58 @@ data class CtsServerStatus(
     val subscribedDeviceCount: Int = 0,
     val lastServedIso: String? = null,
     val statusMessage: String = "Stopped",
+    val referenceTimeInfoEnabled: Boolean = false,
 )
+
+data class CtsReferenceTimeInfo(
+    val timeSource: Byte = TIME_SOURCE_UNKNOWN,
+    val timeAccuracy: Byte = ACCURACY_UNKNOWN,
+    val daysSinceUpdate: Int = UNKNOWN_DAYS,
+    val hoursSinceUpdate: Int = UNKNOWN_HOURS,
+) {
+    init {
+        require(daysSinceUpdate in 0..UNKNOWN_DAYS) {
+            "daysSinceUpdate must be in 0..255, got $daysSinceUpdate"
+        }
+        require(hoursSinceUpdate in 0..23 || hoursSinceUpdate == UNKNOWN_HOURS) {
+            "hoursSinceUpdate must be in 0..23 or 255, got $hoursSinceUpdate"
+        }
+    }
+
+    fun encode(): ByteArray {
+        val encodedHours = if (daysSinceUpdate == UNKNOWN_DAYS) UNKNOWN_HOURS else hoursSinceUpdate
+        return byteArrayOf(
+            timeSource,
+            timeAccuracy,
+            daysSinceUpdate.toByte(),
+            encodedHours.toByte(),
+        )
+    }
+
+    companion object {
+        const val TIME_SOURCE_UNKNOWN: Byte = 0x00
+        const val TIME_SOURCE_NTP: Byte = 0x01
+        const val TIME_SOURCE_GPS: Byte = 0x02
+        const val TIME_SOURCE_RADIO: Byte = 0x03
+        const val TIME_SOURCE_MANUAL: Byte = 0x04
+        const val TIME_SOURCE_ATOMIC_CLOCK: Byte = 0x05
+        const val TIME_SOURCE_CELLULAR_NETWORK: Byte = 0x06
+
+        const val ACCURACY_OUT_OF_RANGE: Byte = 0xFE.toByte()
+        const val ACCURACY_UNKNOWN: Byte = 0xFF.toByte()
+        const val UNKNOWN_DAYS: Int = 255
+        const val UNKNOWN_HOURS: Int = 255
+    }
+}
 
 class CtsGattServerProfile(
     private val adjustReason: Byte = StandardCtsDriver.ADJUST_REASON_NONE,
+    private val referenceTimeInfo: CtsReferenceTimeInfo = CtsReferenceTimeInfo(),
 ) {
     private val lock = Any()
     private val connectedPeers = mutableSetOf<Any>()
     private val subscribedPeers = mutableSetOf<Any>()
+    private var referenceTimeInfoEnabled = false
     private val _status = MutableStateFlow(CtsServerStatus())
     val status: StateFlow<CtsServerStatus> = _status.asStateFlow()
 
@@ -95,6 +139,18 @@ class CtsGattServerProfile(
 
     fun readLocalTimeInfo(now: ZonedDateTime?, offset: Int = 0): ByteArray? =
         slice(encodeLocalTimeInfo(now), offset)
+
+    fun readReferenceTimeInfo(offset: Int = 0): ByteArray? =
+        synchronized(lock) {
+            if (referenceTimeInfoEnabled) slice(referenceTimeInfo.encode(), offset) else null
+        }
+
+    fun setReferenceTimeInfoEnabled(enabled: Boolean) {
+        synchronized(lock) {
+            referenceTimeInfoEnabled = enabled
+            _status.value = _status.value.copy(referenceTimeInfoEnabled = enabled)
+        }
+    }
 
     fun readCccd(peer: Any, offset: Int = 0): ByteArray? {
         val value = synchronized(lock) {
@@ -166,7 +222,7 @@ class CtsGattServerProfile(
         synchronized(lock) {
             connectedPeers.clear()
             subscribedPeers.clear()
-            _status.value = CtsServerStatus()
+            _status.value = CtsServerStatus(referenceTimeInfoEnabled = referenceTimeInfoEnabled)
         }
     }
 
@@ -211,6 +267,7 @@ internal class CtsGattServerCoordinator(
         val value = when (characteristic) {
             CtsGattServerProfile.CURRENT_TIME_CHAR_UUID -> profile.readCurrentTime(now, offset)
             CtsGattServerProfile.LOCAL_TIME_INFO_CHAR_UUID -> profile.readLocalTimeInfo(now, offset)
+            StandardCtsDriver.REFERENCE_TIME_INFO_CHAR_UUID -> profile.readReferenceTimeInfo(offset)
             else -> null
         }
         if (value != null) profile.markServed(now)
@@ -251,4 +308,5 @@ internal interface CtsServerController {
     fun stop()
     fun pushTimeNotification()
     fun onPermissionDenied()
+    fun setReferenceTimeInfoEnabled(enabled: Boolean) = Unit
 }

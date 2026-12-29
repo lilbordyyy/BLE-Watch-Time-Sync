@@ -23,6 +23,8 @@
 - **Safe by Default:** Blocks live writes for drivers marked `pending`.
 - **Sync All & 1-Tap Triggers:** Sync saved supported watches in order from the app (`Sync All`), the `Sync Watches` Quick Settings tile, or the `Sync All Watches` launcher shortcut, with live stage progress (including pairing confirmation prompts on DOM 3).
 - **Optional CTS Time Server:** Start the foreground-only `0x1805` GATT server to serve and notify the current time. It stops when the app leaves the foreground and does not run as a background service.
+- **Per-watch Time Policy:** Choose a system or IANA timezone and a -60 to +60 minute adjustment. View CTS drift and its estimated daily rate.
+- **CTS Reference Time:** Optionally expose Bluetooth CTS `0x2A14` from the local time server.
 
 ## Quick Start
 
@@ -92,7 +94,18 @@ uv run watch-timesync analyze-snoop ../captures/btsnoop_hci.log --gatt-json ../c
 uv run watch-timesync sync --driver cts --address 00:00:00:00:00:00 --dry-run
 uv run watch-timesync sync --driver kospet_tank_t2 --address 00:00:00:00:00:00 --dry-run
 uv run watch-timesync sync --driver sm_fit_dom3 --address 00:00:00:00:00:00 --dry-run
+
+# Select a timezone, add a watch-specific offset, or use a fixed ISO-8601 time (dry-run)
+uv run watch-timesync sync --driver cts --address 00:00:00:00:00:00 --tz Europe/Paris --offset-seconds 30 --dry-run
+uv run watch-timesync sync --driver cts --address 00:00:00:00:00:00 --tz +05:30 --at 2026-05-13T08:30:45Z --dry-run
+
+# Read a standard CTS watch clock without writing
+uv run watch-timesync drift --address XX:XX:XX:XX:XX:XX --tz +06:00
 ```
+
+`sync` also accepts `--no-align-second` to disable the integer-second wait for Kospet Tank T2 and DOM 3. `--tz` accepts an IANA timezone or a fixed UTC offset; without it, the system timezone is used. On Windows, IANA zones require available timezone data (`tzdata`). The `drift` command only reads CTS `0x2A2B`.
+
+The Android app stores a timezone and `-60m..+60m` (or seconds) offset per watch, shows recent CTS drift and an estimated seconds-per-day rate, and can optionally serve CTS Reference Time Information (`0x2A14`).
 
 </details>
 

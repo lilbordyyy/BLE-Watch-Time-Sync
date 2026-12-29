@@ -12,6 +12,7 @@ class KospetT2Driver : WatchDriver {
     override val id: String = "kospet_tank_t2"
     override val displayName: String = "Kospet Tank T2"
     override val confidence: DriverConfidence = DriverConfidence.VERIFIED
+    override val alignToSecondBoundary: Boolean = true
     override val serviceUuids: List<UUID> = listOf(ADVERTISED_SERVICE_UUID)
     override val notifyTargets: List<GattNotifyTarget> = listOf(
         GattNotifyTarget(serviceUuid = TIME_SERVICE_UUID, characteristicUuid = TIME_NOTIFY_CHAR_UUID),

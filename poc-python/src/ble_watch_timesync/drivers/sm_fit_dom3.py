@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import struct
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from ble_watch_timesync.driver import WatchDriver, require_aware_datetime
+from ble_watch_timesync.time_policy import align_to_second_boundary
 
 if TYPE_CHECKING:
-    import asyncio
-
     from bleak import BleakClient
 
 _MAGIC = 0xAB
@@ -124,6 +124,7 @@ class SmFitDom3Driver(WatchDriver):
     id = "sm_fit_dom3"
     display_name = "Swiss Military DOM 3 (SM Fit Pro)"
     confidence = "verified"
+    align_to_second_boundary = True
     NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
     NUS_WRITE_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
     NUS_NOTIFY_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
@@ -215,10 +216,11 @@ class SmFitDom3Driver(WatchDriver):
         session_id: int | None = None,
         timeout: float = 5.0,
         identity_timeout: float = 20.0,
+        align_second: bool = True,
+        now_provider: Callable[[], datetime] | None = None,
+        sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> bytes:
         """Enable notifications, complete SESSION/IDENTITY handshake, then sync TZ + TIME."""
-        import asyncio
-
         self.last_session_id = None
         self.last_synced_at = None
         queue: asyncio.Queue[bytes] = asyncio.Queue()
@@ -260,9 +262,12 @@ class SmFitDom3Driver(WatchDriver):
                 active_session = extract_session_id(reply, fallback_id=random_id)
 
             self.last_session_id = active_session
-            synced_dt = datetime.now().astimezone() if dt is None else dt
-            self.last_synced_at = synced_dt
-            tz_frame, time_frame = self.build_sync_packets(synced_dt)
+            synced_dt = (
+                now_provider()
+                if now_provider is not None
+                else (datetime.now().astimezone() if dt is None else dt)
+            )
+            tz_frame = self.encode_timezone_payload(synced_dt)
 
             tz_reply = await self._write_and_await_reply(
                 client, queue, tz_frame, _CMD_SET, _KEY_TIME_ZONE, timeout
@@ -272,6 +277,16 @@ class SmFitDom3Driver(WatchDriver):
             if tz_reply.is_nack:
                 raise RuntimeError("Watch rejected TIME_ZONE command (NACK)")
 
+            if now_provider is not None:
+                synced_dt = now_provider()
+            if align_second and self.align_to_second_boundary:
+                synced_dt = await align_to_second_boundary(
+                    synced_dt,
+                    sleeper=sleeper,
+                    now_provider=now_provider,
+                )
+            self.last_synced_at = synced_dt
+            time_frame = self.encode_time_payload(synced_dt)
             time_reply = await self._write_and_await_reply(
                 client, queue, time_frame, _CMD_SET, _KEY_TIME, timeout
             )

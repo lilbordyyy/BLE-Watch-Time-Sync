@@ -1,9 +1,14 @@
 package io.github.lilbordyyy.watchtimesync
 
+import android.bluetooth.BluetoothGattCharacteristic
+import io.github.lilbordyyy.watchtimesync.ble.BleManager
 import io.github.lilbordyyy.watchtimesync.driver.StandardCtsDriver
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 
@@ -43,6 +48,40 @@ class StandardCtsDriverTest {
         val dt = ZonedDateTime.of(2026, 12, 27, 8, 15, 0, 0, ZoneOffset.UTC)
         assertEquals(7, dt.dayOfWeek.value)
         assertEquals("ea070c1b080f00070001", driver.encodeTimePayload(dt).toHex())
+    }
+
+    @Test
+    fun decodesWatchTimeCalculatesSignedDriftAndEncodesLocalTimeInfo() {
+        val now = ZonedDateTime.parse("2026-05-13T14:30:45Z")
+        val ahead = now.plusSeconds(4)
+        val payload = driver.encodeTimePayload(ahead)
+        assertEquals(ahead.toLocalDateTime(), StandardCtsDriver.decodeTimePayload(payload))
+        assertEquals(4.0, StandardCtsDriver.calculateDriftSeconds(payload, now), 0.001)
+        assertEquals(
+            -12.0,
+            StandardCtsDriver.calculateDriftSeconds(driver.encodeTimePayload(now.minusSeconds(12)), now),
+            0.001,
+        )
+
+        val summerNewYork = ZonedDateTime.of(2026, 7, 15, 12, 0, 0, 0, ZoneId.of("America/New_York"))
+        assertArrayEquals(byteArrayOf(0xEC.toByte(), 0x04), StandardCtsDriver.encodeLocalTimeInfo(summerNewYork))
+        assertEquals(
+            "00002a14-0000-1000-8000-00805f9b34fb",
+            StandardCtsDriver.REFERENCE_TIME_INFO_CHAR_UUID.toString(),
+        )
+        assertEquals(
+            true,
+            BleManager.selectCtsLocalTimeWriteWithResponse(BluetoothGattCharacteristic.PROPERTY_WRITE),
+        )
+        assertEquals(
+            false,
+            BleManager.selectCtsLocalTimeWriteWithResponse(
+                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            ),
+        )
+        assertNull(
+            BleManager.selectCtsLocalTimeWriteWithResponse(BluetoothGattCharacteristic.PROPERTY_READ),
+        )
     }
 
     @Test

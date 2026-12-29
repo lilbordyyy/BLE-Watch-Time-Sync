@@ -1,5 +1,8 @@
 package io.github.lilbordyyy.watchtimesync.driver
 
+import io.github.lilbordyyy.watchtimesync.ble.CtsLocalTimeInfo
+import java.time.Duration
+import java.time.LocalDateTime
 import java.time.ZonedDateTime
 import java.util.UUID
 
@@ -24,12 +27,33 @@ class StandardCtsDriver : WatchDriver {
         val SERVICE_UUID: UUID = UUID.fromString("00001805-0000-1000-8000-00805f9b34fb")
         val CHAR_UUID: UUID = UUID.fromString("00002a2b-0000-1000-8000-00805f9b34fb")
         val LOCAL_TIME_INFO_CHAR_UUID: UUID = UUID.fromString("00002a0f-0000-1000-8000-00805f9b34fb")
+        val REFERENCE_TIME_INFO_CHAR_UUID: UUID = UUID.fromString("00002a14-0000-1000-8000-00805f9b34fb")
 
         const val ADJUST_REASON_NONE: Byte = 0x00
         const val ADJUST_REASON_MANUAL: Byte = 0x01
         const val ADJUST_REASON_EXTERNAL_REFERENCE: Byte = 0x02
         const val ADJUST_REASON_TIME_ZONE_CHANGE: Byte = 0x04
         const val ADJUST_REASON_DST_CHANGE: Byte = 0x08
+
+        fun decodeTimePayload(payload: ByteArray): LocalDateTime {
+            require(payload.size == 10) { "CTS Current Time payload must be 10 bytes, got ${payload.size}" }
+            val year = (payload[0].toInt() and 0xFF) or ((payload[1].toInt() and 0xFF) shl 8)
+            return LocalDateTime.of(
+                year,
+                payload[2].toInt() and 0xFF,
+                payload[3].toInt() and 0xFF,
+                payload[4].toInt() and 0xFF,
+                payload[5].toInt() and 0xFF,
+                payload[6].toInt() and 0xFF,
+                (((payload[8].toInt() and 0xFF) * 1_000_000_000L) / 256L).toInt(),
+            )
+        }
+
+        fun calculateDriftSeconds(payload: ByteArray, now: ZonedDateTime): Double =
+            Duration.between(now.toLocalDateTime(), decodeTimePayload(payload)).toNanos() / 1_000_000_000.0
+
+        fun encodeLocalTimeInfo(now: ZonedDateTime): ByteArray =
+            CtsLocalTimeInfo.from(now).encode()
 
         fun encodeTimePayload(
             now: ZonedDateTime,

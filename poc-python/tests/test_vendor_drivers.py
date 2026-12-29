@@ -320,3 +320,35 @@ async def test_kospet_tank_t2_sync_and_stop_notify_cleanup_on_error() -> None:
     with pytest.raises(RuntimeError, match="GATT write failed"):
         await driver.sync(err_client, dt)
     assert err_client.started and err_client.stopped
+
+
+async def test_integer_second_drivers_align_to_next_second_without_sleeping() -> None:
+    start = datetime(2026, 12, 21, 21, 30, 45, 750_000, tzinfo=timezone(timedelta(hours=6)))
+    expected_dt = datetime(2026, 12, 21, 21, 30, 46, 0, tzinfo=timezone(timedelta(hours=6)))
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    kospet = KospetT2Driver()
+    k_client = _FakeBleClient(responses=[])
+    k_payload = await kospet.sync(k_client, start, align_second=True, sleeper=fake_sleep)
+    assert sleeps == [pytest.approx(0.25)]
+    assert kospet.last_synced_at == expected_dt
+    assert k_payload == kospet.encode_time_payload(expected_dt)
+
+    sleeps.clear()
+    dom3 = SmFitDom3Driver()
+    d_client = _FakeBleClient(
+        responses=[
+            [_reply_frame(0x03, 0x01, 0x20, data=b"\x00\x00\x00\x42")],
+            [_reply_frame(0x02, 0x02, 0x00)],
+            [_reply_frame(0x02, 0x01, 0x00)],
+        ]
+    )
+    d_payload = await dom3.sync(
+        d_client, start, align_second=True, sleeper=fake_sleep, timeout=1.0, identity_timeout=1.0
+    )
+    assert sleeps == [pytest.approx(0.25)]
+    assert dom3.last_synced_at == expected_dt
+    assert d_payload == dom3.encode_time_payload(expected_dt)

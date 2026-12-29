@@ -106,7 +106,11 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
         ) {
             if (!profile.status.value.isRunning) return
             val knownCharacteristic = characteristic.uuid == StandardCtsDriver.CHAR_UUID ||
-                characteristic.uuid == StandardCtsDriver.LOCAL_TIME_INFO_CHAR_UUID
+                characteristic.uuid == StandardCtsDriver.LOCAL_TIME_INFO_CHAR_UUID ||
+                (
+                    characteristic.uuid == StandardCtsDriver.REFERENCE_TIME_INFO_CHAR_UUID &&
+                        profile.status.value.referenceTimeInfoEnabled
+                    )
             val value = if (knownCharacteristic) coordinator.read(characteristic.uuid, offset) else null
             val responseStatus = when {
                 !knownCharacteristic -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
@@ -265,6 +269,29 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
         profile.updateServerState(false, message = "Bluetooth Connect permission denied")
     }
 
+    override fun setReferenceTimeInfoEnabled(enabled: Boolean) {
+        synchronized(lifecycleLock) {
+            profile.setReferenceTimeInfoEnabled(enabled)
+            val server = gattServer ?: return
+            try {
+                server.clearServices()
+                if (!server.addService(createService())) {
+                    profile.updateServerState(
+                        running = true,
+                        advertising = profile.status.value.isAdvertising,
+                        message = "Could not update CTS service",
+                    )
+                }
+            } catch (_: SecurityException) {
+                profile.updateServerState(
+                    running = profile.status.value.isRunning,
+                    advertising = profile.status.value.isAdvertising,
+                    message = "Bluetooth Connect permission required",
+                )
+            }
+        }
+    }
+
     private fun createService(): BluetoothGattService {
         val service = BluetoothGattService(
             StandardCtsDriver.SERVICE_UUID,
@@ -290,6 +317,15 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
                 BluetoothGattCharacteristic.PERMISSION_READ,
             ),
         )
+        if (profile.status.value.referenceTimeInfoEnabled) {
+            service.addCharacteristic(
+                BluetoothGattCharacteristic(
+                    StandardCtsDriver.REFERENCE_TIME_INFO_CHAR_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ,
+                ),
+            )
+        }
         return service
     }
 

@@ -48,6 +48,8 @@ interface WatchDriver {
         get() = emptyList()
     val needsExtendedMtu: Boolean
         get() = false
+    val alignToSecondBoundary: Boolean
+        get() = false
 
     fun matchScore(name: String?, advertisedUuids: List<UUID>): Int
 
