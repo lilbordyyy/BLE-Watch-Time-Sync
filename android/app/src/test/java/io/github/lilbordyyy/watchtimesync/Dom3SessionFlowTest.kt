@@ -1,6 +1,7 @@
 package io.github.lilbordyyy.watchtimesync
 
 import io.github.lilbordyyy.watchtimesync.ble.BleManager
+import io.github.lilbordyyy.watchtimesync.ble.SyncStage
 import io.github.lilbordyyy.watchtimesync.driver.SmFitDom3Driver
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -41,6 +42,7 @@ class Dom3SessionFlowTest {
         var cleared = false
         var saved: Int? = null
         val calls = mutableListOf<Pair<Int, Int>>()
+        val stages = mutableListOf<SyncStage>()
 
         val error = runCatching {
             BleManager.runDom3HandshakeAndSync(
@@ -50,6 +52,7 @@ class Dom3SessionFlowTest {
                 randomIdProvider = { 99 },
                 clearCachedSession = { cleared = true },
                 saveCachedSession = { saved = it },
+                onStage = { stages += it },
                 writeAndAwait = { _, expectedCmd, expectedKey, _ ->
                     calls += expectedCmd to expectedKey
                     throw IllegalStateException("Disconnected (status=0)")
@@ -60,6 +63,7 @@ class Dom3SessionFlowTest {
         assertTrue(error is IllegalStateException)
         assertFalse(cleared)
         assertEquals(null, saved)
+        assertTrue(stages.isEmpty())
         assertEquals(listOf(SmFitDom3Driver.CMD_SESSION_INT to SmFitDom3Driver.KEY_SESSION_INT), calls)
     }
 
@@ -68,6 +72,7 @@ class Dom3SessionFlowTest {
         var cleared = false
         var saved: Int? = null
         val calls = mutableListOf<Pair<Int, Int>>()
+        val stages = mutableListOf<SyncStage>()
 
         val result = BleManager.runDom3HandshakeAndSync(
             driver = driver,
@@ -76,6 +81,7 @@ class Dom3SessionFlowTest {
             randomIdProvider = { 99 },
             clearCachedSession = { cleared = true },
             saveCachedSession = { saved = it },
+            onStage = { stages += it },
             writeAndAwait = { _, expectedCmd, expectedKey, _ ->
                 calls += expectedCmd to expectedKey
                 when (expectedCmd to expectedKey) {
@@ -89,6 +95,10 @@ class Dom3SessionFlowTest {
 
         assertTrue(cleared)
         assertEquals(0x7B, saved)
+        assertEquals(
+            listOf(SyncStage.CONFIRM_PAIRING, SyncStage.WRITING_TIME),
+            stages,
+        )
         assertEquals(fixedNow, result)
         assertEquals(
             listOf(
@@ -105,6 +115,7 @@ class Dom3SessionFlowTest {
     fun sessionNackClearsCacheAndFallsBackToIdentity() = runTest {
         var cleared = false
         var saved: Int? = null
+        val stages = mutableListOf<SyncStage>()
 
         BleManager.runDom3HandshakeAndSync(
             driver = driver,
@@ -113,6 +124,7 @@ class Dom3SessionFlowTest {
             randomIdProvider = { 77 },
             clearCachedSession = { cleared = true },
             saveCachedSession = { saved = it },
+            onStage = { stages += it },
             writeAndAwait = { _, expectedCmd, expectedKey, _ ->
                 when (expectedCmd to expectedKey) {
                     SmFitDom3Driver.CMD_SESSION_INT to SmFitDom3Driver.KEY_SESSION_INT ->
@@ -124,6 +136,30 @@ class Dom3SessionFlowTest {
 
         assertTrue(cleared)
         assertEquals(77, saved)
+        assertEquals(listOf(SyncStage.CONFIRM_PAIRING, SyncStage.WRITING_TIME), stages)
+    }
+
+    @Test
+    fun firstBindIdentitySuccessEmitsConfirmPairingThenWritingTime() = runTest {
+        var saved: Int? = null
+        val stages = mutableListOf<SyncStage>()
+
+        val result = BleManager.runDom3HandshakeAndSync(
+            driver = driver,
+            cachedSessionId = null,
+            nowProvider = { fixedNow },
+            randomIdProvider = { 88 },
+            clearCachedSession = {},
+            saveCachedSession = { saved = it },
+            onStage = { stages += it },
+            writeAndAwait = { _, expectedCmd, expectedKey, _ ->
+                ackFrame(expectedCmd, expectedKey)
+            },
+        )
+
+        assertEquals(88, saved)
+        assertEquals(fixedNow, result)
+        assertEquals(listOf(SyncStage.CONFIRM_PAIRING, SyncStage.WRITING_TIME), stages)
     }
 
     @Test
@@ -131,6 +167,7 @@ class Dom3SessionFlowTest {
         var cleared = false
         var saved: Int? = null
         val calls = mutableListOf<Pair<Int, Int>>()
+        val stages = mutableListOf<SyncStage>()
 
         val result = BleManager.runDom3HandshakeAndSync(
             driver = driver,
@@ -139,6 +176,7 @@ class Dom3SessionFlowTest {
             randomIdProvider = { 99 },
             clearCachedSession = { cleared = true },
             saveCachedSession = { saved = it },
+            onStage = { stages += it },
             writeAndAwait = { _, expectedCmd, expectedKey, _ ->
                 calls += expectedCmd to expectedKey
                 ackFrame(expectedCmd, expectedKey)
@@ -147,6 +185,7 @@ class Dom3SessionFlowTest {
 
         assertFalse(cleared)
         assertEquals(null, saved)
+        assertEquals(listOf(SyncStage.WRITING_TIME), stages)
         assertEquals(fixedNow, result)
         assertEquals(
             listOf(
@@ -161,6 +200,7 @@ class Dom3SessionFlowTest {
     @Test
     fun identityTimeoutAndNackThrowWithoutSavingCache() = runTest {
         var saved: Int? = null
+        val stages = mutableListOf<SyncStage>()
         val timeoutError = runCatching {
             BleManager.runDom3HandshakeAndSync(
                 driver = driver,
@@ -169,11 +209,13 @@ class Dom3SessionFlowTest {
                 randomIdProvider = { 55 },
                 clearCachedSession = {},
                 saveCachedSession = { saved = it },
+                onStage = { stages += it },
                 writeAndAwait = { _, _, _, _ -> null },
             )
         }.exceptionOrNull()
         assertTrue(timeoutError is IllegalStateException)
         assertEquals(null, saved)
+        assertEquals(listOf(SyncStage.CONFIRM_PAIRING), stages)
 
         val nackError = runCatching {
             BleManager.runDom3HandshakeAndSync(
