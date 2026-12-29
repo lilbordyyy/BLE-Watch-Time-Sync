@@ -307,4 +307,38 @@ class Dom3SessionFlowTest {
         }.exceptionOrNull()
         assertTrue(timeError is IllegalStateException)
     }
+
+    @Test
+    fun alignsTimeWriteToSecondBoundaryWithoutRealSleep() = runTest {
+        var currentNow = fixedNow.withNano(750_000_000)
+        val waited = mutableListOf<java.time.Duration>()
+        val writtenTimePayloads = mutableListOf<ByteArray>()
+
+        val syncedAt = BleManager.runDom3HandshakeAndSync(
+            driver = driver,
+            cachedSessionId = 42,
+            nowProvider = { currentNow },
+            randomIdProvider = { 99 },
+            clearCachedSession = {},
+            saveCachedSession = {},
+            sleeper = { duration ->
+                waited += duration
+                currentNow = currentNow.plus(duration)
+            },
+            writeAndAwait = { cmd, expectedCmd, expectedKey, _ ->
+                if (expectedCmd == SmFitDom3Driver.CMD_SET_INT && expectedKey == SmFitDom3Driver.KEY_TIME_INT) {
+                    writtenTimePayloads += cmd.payload
+                }
+                ackFrame(expectedCmd, expectedKey)
+            },
+        )
+
+        assertEquals(listOf(java.time.Duration.ofMillis(250)), waited)
+        val expectedNextSecond = fixedNow.plusSeconds(1)
+        assertEquals(expectedNextSecond, syncedAt)
+        assertEquals(
+            driver.encodeTimePayload(expectedNextSecond).toList(),
+            writtenTimePayloads.single().toList(),
+        )
+    }
 }

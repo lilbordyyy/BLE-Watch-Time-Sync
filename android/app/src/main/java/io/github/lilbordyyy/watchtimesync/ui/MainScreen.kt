@@ -20,12 +20,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,7 +39,13 @@ import io.github.lilbordyyy.watchtimesync.ble.CtsServerStatus
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.ble.ScanResultItem
 import io.github.lilbordyyy.watchtimesync.ble.SyncState
+import io.github.lilbordyyy.watchtimesync.estimateDriftRateSecondsPerDay
+import io.github.lilbordyyy.watchtimesync.formatDrift
+import io.github.lilbordyyy.watchtimesync.formatOffsetInput
 import io.github.lilbordyyy.watchtimesync.formatRelativeSyncAge
+import io.github.lilbordyyy.watchtimesync.formatTimePolicySummary
+import io.github.lilbordyyy.watchtimesync.parseOffsetSecondsInput
+import io.github.lilbordyyy.watchtimesync.validateTimeZoneId
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import java.time.Instant
 
@@ -66,9 +74,12 @@ fun MainScreen(
     onStartCtsServer: () -> Unit,
     onStopCtsServer: () -> Unit,
     onPushCtsTimeNotification: () -> Unit,
+    onUpdateWatchTimePolicy: (SavedWatch, String?, Int) -> Unit,
+    onSetCtsReferenceTimeInfoEnabled: (Boolean) -> Unit,
 ) {
     var ctsServerExpanded by rememberSaveable { mutableStateOf(false) }
     var automationExpanded by rememberSaveable { mutableStateOf(false) }
+    var editingWatch by remember { mutableStateOf<SavedWatch?>(null) }
     val isBusy = syncState.isBusy
     val syncableWatchCount = savedWatches.count { watch ->
         watch.driverId?.let { DriverRegistry.findById(it)?.canWriteSafely() } == true
@@ -182,6 +193,21 @@ fun MainScreen(
                                 text = "Subscribed watches: ${ctsServerStatus.subscribedDeviceCount}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Serve Reference Time Info (0x2A14)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(
+                                    checked = ctsServerStatus.referenceTimeInfoEnabled,
+                                    onCheckedChange = onSetCtsReferenceTimeInfoEnabled,
+                                )
+                            }
                             Text(
                                 text = "Last served: ${ctsServerStatus.lastServedIso ?: "Never"}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -397,6 +423,35 @@ fun MainScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            Text(
+                                text = formatTimePolicySummary(watch.timeZoneId, watch.offsetSeconds),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            watch.driftHistory.lastOrNull()?.let { sample ->
+                                Text(
+                                    text = buildString {
+                                        append("Drift: ")
+                                        append(formatDrift(sample.driftSeconds))
+                                        estimateDriftRateSecondsPerDay(watch.driftHistory)?.let { rate ->
+                                            append(" · ")
+                                            append(String.format(java.util.Locale.ROOT, "Rate: %+.1f s/day", rate))
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { editingWatch = watch },
+                                    enabled = !isBusy,
+                                ) {
+                                    Text("Edit Policy", maxLines = 1, softWrap = false)
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -511,4 +566,99 @@ fun MainScreen(
             },
         )
     }
+
+    editingWatch?.let { watch ->
+        TimePolicyDialog(
+            watch = watch,
+            onDismiss = { editingWatch = null },
+            onSave = { zoneId, offsetSeconds ->
+                onUpdateWatchTimePolicy(watch, zoneId, offsetSeconds)
+                editingWatch = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun TimePolicyDialog(
+    watch: SavedWatch,
+    onDismiss: () -> Unit,
+    onSave: (String?, Int) -> Unit,
+) {
+    var zone by remember(watch.address) {
+        mutableStateOf(watch.timeZoneId?.takeIf { it.isNotBlank() } ?: "system")
+    }
+    var offsetInput by remember(watch.address) {
+        mutableStateOf(formatOffsetInput(watch.offsetSeconds))
+    }
+    var validationMessage by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Time policy: ${watch.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = zone,
+                    onValueChange = { zone = it },
+                    label = { Text("Timezone (system, IANA, or UTC offset)") },
+                    singleLine = true,
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { zone = "system" }) {
+                        Text("System", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { zone = "UTC" }) {
+                        Text("UTC", maxLines = 1, softWrap = false)
+                    }
+                }
+                OutlinedTextField(
+                    value = offsetInput,
+                    onValueChange = { offsetInput = it },
+                    label = { Text("Offset (-60m..+60m or seconds, e.g. +5m, +90s)") },
+                    singleLine = true,
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { offsetInput = "-5m" }) {
+                        Text("-5m", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { offsetInput = "0s" }) {
+                        Text("0s", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { offsetInput = "+5m" }) {
+                        Text("+5m", maxLines = 1, softWrap = false)
+                    }
+                }
+                validationMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val parsedOffset = parseOffsetSecondsInput(offsetInput)
+                    val normalizedZone = zone.trim().takeUnless {
+                        it.isBlank() || it.equals("system", ignoreCase = true)
+                    }
+                    validationMessage = when {
+                        parsedOffset == null ->
+                            "Offset must be between -60m and +60m (-3600s..+3600s)"
+                        runCatching { validateTimeZoneId(normalizedZone) }.isFailure ->
+                            "Enter a valid IANA timezone or UTC offset"
+                        else -> null
+                    }
+                    if (validationMessage == null) onSave(normalizedZone, parsedOffset!!)
+                },
+            ) {
+                Text("Save", maxLines = 1, softWrap = false)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", maxLines = 1, softWrap = false)
+            }
+        },
+    )
 }

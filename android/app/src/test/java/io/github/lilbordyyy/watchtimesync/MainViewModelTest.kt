@@ -9,6 +9,7 @@ import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.ble.ScanResultItem
 import io.github.lilbordyyy.watchtimesync.ble.SyncStage
 import io.github.lilbordyyy.watchtimesync.ble.SyncState
+import io.github.lilbordyyy.watchtimesync.WatchDriftSample
 import io.github.lilbordyyy.watchtimesync.driver.DriverConfidence
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import io.github.lilbordyyy.watchtimesync.driver.GattWriteCommand
@@ -118,6 +119,30 @@ class MainViewModelTest {
             }
             return watches.toList()
         }
+
+        override fun updateTimePolicy(
+            address: String,
+            timeZoneId: String?,
+            offsetSeconds: Int,
+        ): List<SavedWatch> {
+            callDispatchTags += "updateTimePolicy" to TaggingDispatcher.currentTag.get()
+            for (i in watches.indices) {
+                if (watches[i].address.equals(address, ignoreCase = true)) {
+                    watches[i] = watches[i].copy(timeZoneId = timeZoneId, offsetSeconds = offsetSeconds)
+                }
+            }
+            return watches.toList()
+        }
+
+        override fun recordDriftSample(address: String, sample: WatchDriftSample): List<SavedWatch> {
+            callDispatchTags += "recordDriftSample" to TaggingDispatcher.currentTag.get()
+            for (i in watches.indices) {
+                if (watches[i].address.equals(address, ignoreCase = true)) {
+                    watches[i] = watches[i].copy(driftHistory = watches[i].driftHistory + sample)
+                }
+            }
+            return watches.toList()
+        }
     }
 
     private class FakeBleClient : WatchBleClient {
@@ -141,6 +166,8 @@ class MainViewModelTest {
         var stagesToEmit: List<SyncStage> = emptyList()
         var stageObserver: ((SyncStage) -> Unit)? = null
         val syncCalls = mutableListOf<String>()
+        var driftToEmit: Double? = null
+        val policyTimes = mutableListOf<ZonedDateTime>()
 
         override fun isBluetoothReady(): Boolean = bluetoothReady
         override fun isLocationReadyForScan(): Boolean = locationReady
@@ -169,6 +196,23 @@ class MainViewModelTest {
             }
             return syncHandler(address, driver)
         }
+
+        override suspend fun syncTimeWithPolicy(
+            address: String,
+            driver: WatchDriver,
+            nowProvider: () -> ZonedDateTime,
+            onStage: (SyncStage) -> Unit,
+            onDriftSample: (Double) -> Unit,
+        ): ZonedDateTime {
+            syncCalls += address
+            policyTimes += nowProvider()
+            stagesToEmit.forEach { stage ->
+                onStage(stage)
+                stageObserver?.invoke(stage)
+            }
+            driftToEmit?.let(onDriftSample)
+            return syncHandler(address, driver)
+        }
     }
 
     private class FakeCtsServerController : CtsServerController {
@@ -177,6 +221,7 @@ class MainViewModelTest {
         var stops = 0
         var pushes = 0
         var permissionDenials = 0
+        val referenceInfoChanges = mutableListOf<Boolean>()
 
         override fun start(advertise: Boolean) {
             starts += advertise
@@ -203,6 +248,11 @@ class MainViewModelTest {
                 isAdvertising = false,
                 statusMessage = "Bluetooth Connect permission denied",
             )
+        }
+
+        override fun setReferenceTimeInfoEnabled(enabled: Boolean) {
+            referenceInfoChanges += enabled
+            status.value = status.value.copy(referenceTimeInfoEnabled = enabled)
         }
     }
 
@@ -775,6 +825,59 @@ class MainViewModelTest {
         advanceUntilIdle()
         assertNull(vm.uiState.value.savedWatches.single().stalenessReminderDays)
         assertFalse(vm.uiState.value.savedWatches.single().companionPresenceEnabled)
+        vm.clearForTest()
+    }
+
+    @Test
+    fun perWatchPolicyIsAppliedForSyncAllAndDriftIsRecorded() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val first = SavedWatch(
+            fakeAddress1,
+            "Kospet",
+            "kospet_tank_t2",
+            lastSyncedIso = "2026-05-11T12:00:00Z",
+            timeZoneId = "UTC",
+            offsetSeconds = 120,
+        )
+        val second = SavedWatch(
+            fakeAddress2,
+            "DOM 3",
+            "sm_fit_dom3",
+            timeZoneId = "Asia/Tokyo",
+            offsetSeconds = -60,
+        )
+        val repo = FakeWatchRepository(listOf(first, second))
+        val ble = FakeBleClient().apply { driftToEmit = 4.2 }
+        val cts = FakeCtsServerController()
+        val vm = MainViewModel(
+            ble,
+            repo,
+            mainDispatcher = base,
+            ioDispatcher = base,
+            ctsServerController = cts,
+        )
+        advanceUntilIdle()
+
+        vm.syncWatch(first)
+        advanceUntilIdle()
+        assertEquals("UTC", ble.policyTimes.single().zone.id)
+        val recordedSample = vm.uiState.value.savedWatches.first().driftHistory.single()
+        assertEquals(4.2, recordedSample.driftSeconds, 0.001)
+        assertEquals(172_800L, recordedSample.elapsedSinceLastSyncSeconds)
+        assertEquals("Synced Kospet (+4.2s fast)", vm.uiState.value.syncState.message)
+
+        vm.syncAllWatches()
+        advanceUntilIdle()
+        assertEquals(listOf("UTC", "UTC", "Asia/Tokyo"), ble.policyTimes.map { it.zone.id })
+
+        vm.updateWatchTimePolicy(first, "Europe/Paris", 3_600)
+        advanceUntilIdle()
+        assertEquals("Europe/Paris", vm.uiState.value.savedWatches.first().timeZoneId)
+        assertEquals(3_600, vm.uiState.value.savedWatches.first().offsetSeconds)
+
+        vm.setCtsReferenceTimeInfoEnabled(true)
+        assertEquals(listOf(true), cts.referenceInfoChanges)
+        assertTrue(vm.uiState.value.ctsServerStatus.referenceTimeInfoEnabled)
         vm.clearForTest()
     }
 }

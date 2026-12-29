@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -24,6 +24,7 @@ class WatchDriver(ABC):
     display_name: str
     confidence: str = "pending"
     service_uuids: tuple[str, ...] = ()
+    align_to_second_boundary: bool = False
 
     def can_write_safely(self) -> bool:
         """Return True if this driver is safe to send live BLE writes."""
@@ -40,7 +41,14 @@ class WatchDriver(ABC):
         """Encode a timezone-aware datetime into the final time-sync payload bytes."""
 
     @abstractmethod
-    async def sync(self, client: BleakClient, dt: datetime) -> bytes:
+    async def sync(
+        self,
+        client: BleakClient,
+        dt: datetime,
+        *,
+        align_second: bool = True,
+        now_provider: Callable[[], datetime] | None = None,
+    ) -> bytes:
         """Write time (and any required handshake/CCCD steps) over BLE.
 
         Returns the final time payload bytes written to the device.

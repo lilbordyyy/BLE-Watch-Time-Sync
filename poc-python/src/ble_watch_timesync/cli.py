@@ -15,6 +15,13 @@ from typing import Any
 
 from ble_watch_timesync.drivers import get_driver, list_drivers, match_drivers
 from ble_watch_timesync.drivers.sm_fit_dom3 import SmFitDom3Driver
+from ble_watch_timesync.drivers.standard_cts import StandardCtsDriver
+from ble_watch_timesync.time_policy import (
+    apply_time_policy,
+    format_drift,
+    parse_at,
+    resolve_timezone,
+)
 
 
 def _parse_hex_handle(value: str) -> int:
@@ -337,14 +344,34 @@ def _cmd_analyze_snoop(
     return 0
 
 
-def _cmd_sync_dry_run(driver_id: str) -> int:
+def _cmd_sync_dry_run(
+    driver_id: str,
+    *,
+    time_zone: str | None = None,
+    adjustment_seconds: int = 0,
+    at: str | None = None,
+) -> int:
     try:
         driver = get_driver(driver_id)
     except KeyError as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
-    now = datetime.now().astimezone()
+    try:
+        zone = resolve_timezone(time_zone)
+        fixed_time = (
+            apply_time_policy(parse_at(at, zone), zone, adjustment_seconds) if at else None
+        )
+
+        def now_provider() -> datetime:
+            if fixed_time is not None:
+                return fixed_time
+            return apply_time_policy(datetime.now(zone), zone, adjustment_seconds)
+
+        now = now_provider()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     print(f"driver: {driver.id}")
     print(f"timestamp: {now.isoformat()}")
     build_multi = getattr(driver, "build_sync_packets", None)
@@ -365,9 +392,18 @@ async def _cmd_sync(
     timeout: float,
     dry_run: bool,
     session_id: int | None = None,
+    time_zone: str | None = None,
+    adjustment_seconds: int = 0,
+    at: str | None = None,
+    align_second: bool = True,
 ) -> int:
     if dry_run:
-        return _cmd_sync_dry_run(driver_id)
+        return _cmd_sync_dry_run(
+            driver_id,
+            time_zone=time_zone,
+            adjustment_seconds=adjustment_seconds,
+            at=at,
+        )
 
     try:
         driver = get_driver(driver_id)
@@ -382,16 +418,43 @@ async def _cmd_sync(
         )
         return 1
 
+    try:
+        zone = resolve_timezone(time_zone)
+        fixed_time = (
+            apply_time_policy(parse_at(at, zone), zone, adjustment_seconds) if at else None
+        )
+
+        def now_provider() -> datetime:
+            if fixed_time is not None:
+                return fixed_time
+            return apply_time_policy(datetime.now(zone), zone, adjustment_seconds)
+
+        now = now_provider()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    effective_align = align_second and fixed_time is None
     from bleak import BleakClient, BleakError
 
     try:
         async with BleakClient(address, timeout=timeout) as client:
             if isinstance(driver, SmFitDom3Driver):
-                payload = await driver.sync(client, None, session_id=session_id)
-                now = driver.last_synced_at or datetime.now().astimezone()
+                payload = await driver.sync(
+                    client,
+                    fixed_time,
+                    session_id=session_id,
+                    align_second=effective_align,
+                    now_provider=now_provider,
+                )
             else:
-                now = datetime.now().astimezone()
-                payload = await driver.sync(client, now)
+                payload = await driver.sync(
+                    client,
+                    now,
+                    align_second=effective_align,
+                    now_provider=now_provider,
+                )
+            now = getattr(driver, "last_synced_at", None) or now_provider()
     except (TimeoutError, BleakError, OSError, ValueError, RuntimeError) as exc:
         print(f"BLE sync failed for {address}: {exc}", file=sys.stderr)
         return 1
@@ -399,8 +462,48 @@ async def _cmd_sync(
     print(f"driver: {driver.id}")
     print(f"timestamp: {now.isoformat()}")
     print(f"sent payload: {payload.hex()}")
+    if isinstance(driver, StandardCtsDriver) and driver.last_drift_seconds is not None:
+        print(f"pre-sync drift: {format_drift(driver.last_drift_seconds)}")
     if isinstance(driver, SmFitDom3Driver) and driver.last_session_id is not None:
         print(f"session id: {driver.last_session_id}")
+    return 0
+
+
+async def _cmd_drift(
+    address: str,
+    timeout: float,
+    time_zone: str | None = None,
+    adjustment_seconds: int = 0,
+    at: str | None = None,
+) -> int:
+    """Read CTS Current Time once and report drift without writing to the watch."""
+    from bleak import BleakClient, BleakError
+
+    try:
+        zone = resolve_timezone(time_zone)
+        fixed_time = (
+            apply_time_policy(parse_at(at, zone), zone, adjustment_seconds) if at else None
+        )
+        async with BleakClient(address, timeout=timeout) as client:
+            characteristic = StandardCtsDriver._find_characteristic(
+                client.services, StandardCtsDriver.CHAR_UUID
+            )
+            if characteristic is None or "read" not in characteristic.properties:
+                raise ValueError("Watch does not expose a readable CTS Current Time (0x2A2B).")
+            value = bytes(await client.read_gatt_char(StandardCtsDriver.CHAR_UUID))
+            now = (
+                fixed_time
+                if fixed_time is not None
+                else apply_time_policy(datetime.now(zone), zone, adjustment_seconds)
+            )
+            watch_wall = StandardCtsDriver.decode_time_payload(value)
+            drift = StandardCtsDriver.calculate_drift_seconds(value, now)
+    except (TimeoutError, BleakError, OSError, ValueError, RuntimeError) as exc:
+        print(f"CTS drift read failed for {address}: {exc}", file=sys.stderr)
+        return 1
+    print(f"watch time: {watch_wall.isoformat(timespec='milliseconds')}")
+    print(f"reference time: {now.isoformat(timespec='milliseconds')}")
+    print(f"drift: {format_drift(drift)}")
     return 0
 
 
@@ -538,6 +641,55 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Encode and print the payload without touching Bluetooth hardware.",
     )
+    sync_parser.add_argument(
+        "--tz",
+        default=None,
+        help="Timezone name or fixed UTC offset (default: system).",
+    )
+    sync_parser.add_argument(
+        "--offset-seconds",
+        type=int,
+        default=0,
+        help="Add seconds to the selected local time (default: 0).",
+    )
+    sync_parser.add_argument(
+        "--at",
+        default=None,
+        help="Use this ISO-8601 datetime instead of the current time.",
+    )
+    sync_parser.add_argument(
+        "--no-align-second",
+        action="store_true",
+        help="Do not wait for an integer-second boundary on watches that require it.",
+    )
+
+    drift_parser = subparsers.add_parser(
+        "drift",
+        help="Read CTS Current Time (0x2A2B) and report clock drift without writing.",
+    )
+    drift_parser.add_argument("--address", required=True, help="Target BLE device address.")
+    drift_parser.add_argument(
+        "--timeout",
+        type=_positive_float,
+        default=10.0,
+        help="Connection timeout in seconds (> 0).",
+    )
+    drift_parser.add_argument(
+        "--tz",
+        default=None,
+        help="Timezone name or fixed UTC offset (default: system).",
+    )
+    drift_parser.add_argument(
+        "--offset-seconds",
+        type=int,
+        default=0,
+        help="Add seconds to the expected local time (default: 0).",
+    )
+    drift_parser.add_argument(
+        "--at",
+        default=None,
+        help="Compare watch time against this ISO-8601 reference time instead of now.",
+    )
     return parser
 
 
@@ -588,7 +740,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "sync":
         if args.dry_run:
-            return _cmd_sync_dry_run(driver_id=args.driver)
+            return _cmd_sync_dry_run(
+                driver_id=args.driver,
+                time_zone=args.tz,
+                adjustment_seconds=args.offset_seconds,
+                at=args.at,
+            )
 
         import asyncio
 
@@ -599,6 +756,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 timeout=args.timeout,
                 dry_run=False,
                 session_id=args.session_id,
+                time_zone=args.tz,
+                adjustment_seconds=args.offset_seconds,
+                at=args.at,
+                align_second=not args.no_align_second,
+            )
+        )
+    if args.command == "drift":
+        import asyncio
+
+        return asyncio.run(
+            _cmd_drift(
+                address=args.address,
+                timeout=args.timeout,
+                time_zone=args.tz,
+                adjustment_seconds=args.offset_seconds,
+                at=args.at,
             )
         )
     parser.error(f"Unknown command: {args.command}")
