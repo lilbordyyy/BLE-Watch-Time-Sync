@@ -37,6 +37,13 @@ def _positive_float(value: str) -> float:
     return parsed
 
 
+def _non_negative_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("Value must be a finite number >= 0.")
+    return parsed
+
+
 def _non_negative_int(value: str) -> int:
     parsed = int(value)
     if parsed < 0:
@@ -165,8 +172,9 @@ def _cmd_parse_snoop(
     writes_only: bool,
     handle_str: str | None,
     limit: int,
+    gatt_json: Path | None = None,
 ) -> int:
-    from ble_watch_timesync.snoop import WRITE_OPCODES, parse_btsnoop_file
+    from ble_watch_timesync.snoop import WRITE_OPCODES, parse_btsnoop_file_with_gatt
 
     target_handle: int | None = None
     if handle_str is not None:
@@ -178,28 +186,154 @@ def _cmd_parse_snoop(
 
     opcodes = WRITE_OPCODES if writes_only else None
     try:
-        packets = parse_btsnoop_file(path, opcodes=opcodes, handle=target_handle, limit=limit)
+        parsed = parse_btsnoop_file_with_gatt(
+            path,
+            opcodes=opcodes,
+            handle=target_handle,
+            limit=limit,
+            gatt_json_path=gatt_json,
+        )
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"Failed to parse BTSnoop file: {exc}", file=sys.stderr)
         return 1
 
+    packets = parsed.packets
     if not packets:
         print("No matching ATT packets found.")
         return 0
 
-    header = (
-        f"{'UTC Timestamp':<27} | {'Dir':<3} | {'Opcode':<9} | "
-        f"{'Handle':<6} | {'Len':>3} | Hex Payload"
-    )
-    print(header)
-    print("-" * len(header))
-    for pkt in packets:
-        ts_str = pkt.timestamp.isoformat(timespec="milliseconds")
-        handle_hex = f"0x{pkt.handle:04x}"
-        print(
-            f"{ts_str:<27} | {pkt.direction:<3} | {pkt.opcode_name:<9} | "
-            f"{handle_hex:<6} | {len(pkt.payload):>3} | {pkt.payload.hex()}"
+    resolved_uuids = [
+        (info.uuid if (info := parsed.resolve_packet(idx)) is not None else None)
+        for idx in range(len(packets))
+    ]
+    show_uuid_col = any(uuid_str is not None for uuid_str in resolved_uuids)
+
+    if show_uuid_col:
+        header = (
+            f"{'UTC Timestamp':<27} | {'Dir':<3} | {'Opcode':<9} | "
+            f"{'Handle':<6} | {'UUID':<36} | {'Len':>3} | Hex Payload"
         )
+        print(header)
+        print("-" * len(header))
+        for pkt, uuid_str in zip(packets, resolved_uuids, strict=True):
+            ts_str = pkt.timestamp.isoformat(timespec="milliseconds")
+            handle_hex = f"0x{pkt.handle:04x}"
+            uuid_cell = uuid_str or "-"
+            print(
+                f"{ts_str:<27} | {pkt.direction:<3} | {pkt.opcode_name:<9} | "
+                f"{handle_hex:<6} | {uuid_cell:<36} | {len(pkt.payload):>3} | {pkt.payload.hex()}"
+            )
+    else:
+        header = (
+            f"{'UTC Timestamp':<27} | {'Dir':<3} | {'Opcode':<9} | "
+            f"{'Handle':<6} | {'Len':>3} | Hex Payload"
+        )
+        print(header)
+        print("-" * len(header))
+        for pkt in packets:
+            ts_str = pkt.timestamp.isoformat(timespec="milliseconds")
+            handle_hex = f"0x{pkt.handle:04x}"
+            print(
+                f"{ts_str:<27} | {pkt.direction:<3} | {pkt.opcode_name:<9} | "
+                f"{handle_hex:<6} | {len(pkt.payload):>3} | {pkt.payload.hex()}"
+            )
+    return 0
+
+
+def _cmd_analyze_snoop(
+    path: Path,
+    gatt_json: Path | None,
+    handle_str: str | None,
+    tz_offset_str: str | None,
+    tolerance: float,
+    limit: int,
+    json_out: Path | None,
+    markdown_draft: Path | None,
+) -> int:
+    from ble_watch_timesync.analyzer import (
+        analysis_to_json_dict,
+        analyze_btsnoop_file,
+        parse_tz_offset,
+        render_markdown_draft,
+    )
+
+    target_handle: int | None = None
+    if handle_str is not None:
+        try:
+            target_handle = _parse_hex_handle(handle_str)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+
+    tz_offset_minutes: int | None = None
+    if tz_offset_str is not None:
+        try:
+            tz_offset_minutes = parse_tz_offset(tz_offset_str)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+
+    try:
+        analysis = analyze_btsnoop_file(
+            path,
+            gatt_json_path=gatt_json,
+            handle=target_handle,
+            tz_offset_minutes=tz_offset_minutes,
+            tolerance_seconds=tolerance,
+        )
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"Failed to analyze BTSnoop file: {exc}", file=sys.stderr)
+        return 1
+
+    resolved_count = len(analysis.gatt_map.handles or {})
+    print(
+        f"Analyzed {analysis.write_packets_analyzed} ATT write packets "
+        f"({resolved_count} GATT handles resolved)."
+    )
+
+    selected = analysis.candidates[:limit] if limit > 0 else analysis.candidates
+    if not selected:
+        print(f"No time-sync candidate packets found within +/-{tolerance:g}s.")
+    else:
+        for rank, cand in enumerate(selected, start=1):
+            handle_hex = f"0x{cand.handle:04x}"
+            uuid_part = f" ({cand.characteristic_uuid})" if cand.characteristic_uuid else ""
+            svc_part = f" svc={cand.service_uuid}" if cand.service_uuid else ""
+            hints_str = (
+                "; ".join(h.format_short() for h in cand.checksum_hints)
+                if cand.checksum_hints
+                else "none"
+            )
+            print(
+                f"#{rank} score={cand.score} rec={cand.packet_index} "
+                f"{cand.opcode_name} handle={handle_hex}{uuid_part}{svc_part}"
+            )
+            end_off = cand.byte_offset + cand.byte_length - 1
+            print(
+                f"  encoding={cand.encoding} offset={cand.byte_offset}..{end_off} "
+                f"decoded={cand.decoded_timestamp.isoformat()} delta={cand.delta_seconds:.1f}s"
+            )
+            print(f"  checksum_hints={hints_str}")
+            print(f"  payload={cand.payload.hex()}")
+
+    if json_out is not None:
+        report = analysis_to_json_dict(analysis, limit=limit)
+        try:
+            _atomic_write_text(json_out, json.dumps(report, indent=2) + "\n")
+        except OSError as exc:
+            print(f"Failed to write JSON analysis to {json_out}: {exc}", file=sys.stderr)
+            return 1
+        print(f"Exported sanitized analysis JSON to {json_out}")
+
+    if markdown_draft is not None:
+        md_text = render_markdown_draft(analysis, limit=limit if limit > 0 else 10)
+        try:
+            _atomic_write_text(markdown_draft, md_text)
+        except OSError as exc:
+            print(f"Failed to write Markdown draft to {markdown_draft}: {exc}", file=sys.stderr)
+            return 1
+        print(f"Exported sanitized Markdown protocol draft to {markdown_draft}")
+
     return 0
 
 
@@ -321,10 +455,62 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Filter by hex ATT handle (e.g. 0x001a or 1a).",
     )
     snoop_parser.add_argument(
+        "--gatt-json",
+        type=Path,
+        default=None,
+        help="Optional GATT JSON snapshot (from `inspect --json-out`) to resolve ATT handles.",
+    )
+    snoop_parser.add_argument(
         "--limit",
         type=_non_negative_int,
         default=100,
         help="Maximum number of rows to print (default: 100; 0 = unlimited).",
+    )
+
+    analyze_parser = subparsers.add_parser(
+        "analyze-snoop",
+        help="Rank candidate time-sync ATT write frames from a btsnoop log or bugreport .zip.",
+    )
+    analyze_parser.add_argument("path", type=Path, help="Path to btsnoop .log or bugreport .zip.")
+    analyze_parser.add_argument(
+        "--gatt-json",
+        type=Path,
+        default=None,
+        help="Optional GATT JSON snapshot (from `inspect --json-out`) to resolve ATT handles.",
+    )
+    analyze_parser.add_argument(
+        "--handle",
+        default=None,
+        help="Filter by hex ATT handle (e.g. 0x001a or 1a).",
+    )
+    analyze_parser.add_argument(
+        "--tz-offset",
+        default=None,
+        help="Timezone offset to match (e.g. +06:00, -05:00, UTC). Defaults to UTC-12..UTC+14.",
+    )
+    analyze_parser.add_argument(
+        "--tolerance",
+        type=_non_negative_float,
+        default=120.0,
+        help="Max timestamp difference in seconds (default: 120).",
+    )
+    analyze_parser.add_argument(
+        "--limit",
+        type=_non_negative_int,
+        default=20,
+        help="Maximum number of ranked candidates to output (default: 20; 0 = unlimited).",
+    )
+    analyze_parser.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        help="Write a sanitized JSON analysis report (Address: REDACTED).",
+    )
+    analyze_parser.add_argument(
+        "--markdown-draft",
+        type=Path,
+        default=None,
+        help="Write a sanitized Markdown protocol draft matching docs/protocols/.",
     )
 
     driver_ids = [drv.id for drv in list_drivers()]
@@ -387,6 +573,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             writes_only=args.writes_only,
             handle_str=args.handle,
             limit=args.limit,
+            gatt_json=args.gatt_json,
+        )
+    if args.command == "analyze-snoop":
+        return _cmd_analyze_snoop(
+            path=args.path,
+            gatt_json=args.gatt_json,
+            handle_str=args.handle,
+            tz_offset_str=args.tz_offset,
+            tolerance=args.tolerance,
+            limit=args.limit,
+            json_out=args.json_out,
+            markdown_draft=args.markdown_draft,
         )
     if args.command == "sync":
         if args.dry_run:

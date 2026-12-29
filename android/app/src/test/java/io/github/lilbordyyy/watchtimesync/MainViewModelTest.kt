@@ -353,6 +353,57 @@ class MainViewModelTest {
     }
 
     @Test
+    fun inspectResolvesAndPersistsUnnamedWatchButDoesNotRewriteMatchedWatch() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val main = TaggingDispatcher("MAIN", base)
+        val io = TaggingDispatcher("IO", base)
+        val unnamedWatch = SavedWatch(fakeAddress1, "(unnamed)", null)
+        val alreadyMatchedWatch = SavedWatch(fakeAddress2, "My Tank", "kospet_tank_t2")
+        val repo = FakeWatchRepository(initialWatches = listOf(unnamedWatch, alreadyMatchedWatch))
+        val ble = FakeBleClient()
+        val vm = MainViewModel(ble, repo, mainDispatcher = main, ioDispatcher = io)
+        advanceUntilIdle()
+
+        val tankReport = GattInspectionReport(
+            deviceName = "TANK T2",
+            deviceAddress = fakeAddress1,
+            batteryPercent = 85,
+            services = emptyList(),
+        )
+        ble.inspectHandler = { address, _ ->
+            if (address == fakeAddress1) {
+                tankReport
+            } else {
+                GattInspectionReport(
+                    deviceName = "Other Name",
+                    deviceAddress = address,
+                    batteryPercent = null,
+                    services = emptyList(),
+                )
+            }
+        }
+
+        val resolvedWatch = SavedWatch(fakeAddress1, "TANK T2", "kospet_tank_t2")
+        vm.inspectWatch(unnamedWatch)
+        advanceUntilIdle()
+
+        assertEquals(listOf(resolvedWatch, alreadyMatchedWatch), vm.uiState.value.savedWatches)
+        assertEquals(tankReport, vm.uiState.value.inspectionReport)
+        assertEquals(SyncState.Inspected("TANK T2"), vm.uiState.value.syncState)
+        assertEquals(
+            listOf("IO"),
+            repo.callDispatchTags.filter { it.first == "upsertWatch" }.map { it.second },
+        )
+
+        vm.inspectWatch(alreadyMatchedWatch)
+        advanceUntilIdle()
+
+        assertEquals(SyncState.Inspected(alreadyMatchedWatch.name), vm.uiState.value.syncState)
+        assertEquals(1, repo.callDispatchTags.count { it.first == "upsertWatch" })
+        vm.clearForTest()
+    }
+
+    @Test
     fun inFlightBleOperationBlocksConcurrentStartAndCancelsOnlyOnCleared() = runTest {
         val base = StandardTestDispatcher(testScheduler)
         val watch = SavedWatch(fakeAddress1, "Swiss DOM 3", "sm_fit_dom3")

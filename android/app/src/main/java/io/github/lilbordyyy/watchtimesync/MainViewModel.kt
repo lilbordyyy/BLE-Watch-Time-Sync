@@ -182,10 +182,14 @@ class MainViewModel internal constructor(
         activeBleJob = scope.launch {
             try {
                 val report = bleClient.inspectDevice(watch.address, watch.name)
+                val updatedWatch = DriverRegistry.resolveSavedWatchFromInspection(watch, report)
+                if (updatedWatch != null) {
+                    runStoreUpdate { watchRepository.upsertWatch(updatedWatch) }
+                }
                 _uiState.update {
                     it.copy(
                         inspectionReport = report,
-                        syncState = SyncState.Inspected(watch.name),
+                        syncState = SyncState.Inspected(updatedWatch?.name ?: watch.name),
                     )
                 }
             } catch (exc: TimeoutCancellationException) {

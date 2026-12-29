@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import ble_watch_timesync.snoop as snoop_module
 from ble_watch_timesync.cli import main
 from ble_watch_timesync.snoop import (
     BTSNOOP_EPOCH_DELTA_US,
@@ -337,6 +338,7 @@ def test_cli_non_ble_commands_do_not_import_bleak(tmp_path: Path) -> None:
         ["--help"],
         ["sync", "--driver", "cts", "--address", "00:00:00:00:00:00", "--dry-run"],
         ["parse-snoop", str(log_file)],
+        ["analyze-snoop", str(log_file)],
     ]
     probe = (
         "import sys; "
@@ -379,3 +381,272 @@ def test_parse_btsnoop_file_detects_pk_magic_zip_without_extension(tmp_path: Pat
     packets = parse_btsnoop_file(archive)
     assert len(packets) == 1
     assert packets[0].payload.hex() == "beef"
+
+
+def _build_acl_raw_frame(
+    acl_payload: bytes,
+    *,
+    conn_handle: int = 0x0040,
+    pb_flag: int = 0x00,
+    include_h4_indicator: bool = True,
+) -> bytes:
+    acl_handle_flags = (pb_flag << 12) | (conn_handle & 0x0FFF)
+    acl = struct.pack("<HH", acl_handle_flags, len(acl_payload)) + acl_payload
+    if include_h4_indicator:
+        return bytes([0x02]) + acl
+    return acl
+
+
+def _build_fragmented_att_frames(
+    opcode: int,
+    handle: int,
+    payload: bytes,
+    chunk_sizes: list[int],
+    *,
+    conn_handle: int = 0x0040,
+    start_pb_flag: int = 0x00,
+    cid: int = 0x0004,
+    include_h4_indicator: bool = True,
+) -> list[bytes]:
+    att_pdu = bytes([opcode]) + handle.to_bytes(2, "little") + payload
+    assert sum(chunk_sizes) == len(att_pdu)
+    frames: list[bytes] = []
+    pos = 0
+    for idx, size in enumerate(chunk_sizes):
+        piece = att_pdu[pos : pos + size]
+        pos += size
+        if idx == 0:
+            l2cap = struct.pack("<HH", len(att_pdu), cid) + piece
+            frames.append(
+                _build_acl_raw_frame(
+                    l2cap,
+                    conn_handle=conn_handle,
+                    pb_flag=start_pb_flag,
+                    include_h4_indicator=include_h4_indicator,
+                )
+            )
+        else:
+            frames.append(
+                _build_acl_raw_frame(
+                    piece,
+                    conn_handle=conn_handle,
+                    pb_flag=0x01,
+                    include_h4_indicator=include_h4_indicator,
+                )
+            )
+    return frames
+
+
+def test_zip_fallback_to_rotated_log_last_and_cfa_archives(tmp_path: Path) -> None:
+    ts = datetime(2026, 10, 1, 12, 0, 0, tzinfo=UTC)
+    header_only = _build_header(DATALINK_H4)
+    active_log = header_only + _build_record(
+        _build_att_acl_frame(0x12, 0x001A, b"\xaa\x01"), flags=0, ts=ts
+    )
+    rotated_log = header_only + _build_record(
+        _build_att_acl_frame(0x52, 0x001A, b"\xbb\x02"), flags=0, ts=ts
+    )
+    cfa_log = header_only + _build_record(
+        _build_att_acl_frame(0x1B, 0x001D, b"\xcc\x03"), flags=1, ts=ts
+    )
+
+    # 1) Header-only btsnoop_hci.log -> falls back to non-empty btsnoop_hci.log.last
+    rotated_zip = tmp_path / "bugreport_rotated.zip"
+    with zipfile.ZipFile(rotated_zip, "w") as zf:
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log", header_only)
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log.last", rotated_log)
+    packets = parse_btsnoop_file(rotated_zip)
+    assert len(packets) == 1
+    assert packets[0].payload == b"\xbb\x02"
+
+    # 2) Non-empty btsnoop_hci.log is still preferred over btsnoop_hci.log.last
+    both_non_empty = tmp_path / "bugreport_both.zip"
+    with zipfile.ZipFile(both_non_empty, "w") as zf:
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log.last", rotated_log)
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log", active_log)
+    packets = parse_btsnoop_file(both_non_empty)
+    assert len(packets) == 1
+    assert packets[0].payload == b"\xaa\x01"
+
+    # 3) Absent btsnoop_hci.log with only rotated .log.last
+    only_last = tmp_path / "bugreport_only_last.zip"
+    with zipfile.ZipFile(only_last, "w") as zf:
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log.last", rotated_log)
+    packets = parse_btsnoop_file(only_last)
+    assert len(packets) == 1
+    assert packets[0].payload == b"\xbb\x02"
+
+    # 4) hci_snoop*.cfa archive (and fallback when btsnoop_hci.log is header-only)
+    cfa_zip = tmp_path / "bugreport_cfa.zip"
+    with zipfile.ZipFile(cfa_zip, "w") as zf:
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log", header_only)
+        zf.writestr("FS/data/log/bt/hci_snoop20261001120000.cfa", cfa_log)
+    packets = parse_btsnoop_file(cfa_zip)
+    assert len(packets) == 1
+    assert packets[0].opcode == 0x1B
+    assert packets[0].payload == b"\xcc\x03"
+
+    # 5) Other rotated *btsnoop*.log* variant (e.g. btsnoop_hci.log.filtered)
+    filtered_zip = tmp_path / "bugreport_filtered.zip"
+    with zipfile.ZipFile(filtered_zip, "w") as zf:
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log.filtered", rotated_log)
+    packets = parse_btsnoop_file(filtered_zip)
+    assert len(packets) == 1
+    assert packets[0].payload == b"\xbb\x02"
+
+    # 6) Only header-only btsnoop_hci.log -> still returns empty list cleanly
+    header_only_zip = tmp_path / "bugreport_header_only.zip"
+    with zipfile.ZipFile(header_only_zip, "w") as zf:
+        zf.writestr("FS/data/misc/bluetooth/logs/btsnoop_hci.log", header_only)
+    assert parse_btsnoop_file(header_only_zip) == []
+
+
+def test_reassembles_fragmented_tx_and_rx_att_packets_bytes_and_stream(tmp_path: Path) -> None:
+    t0 = datetime(2026, 10, 2, 9, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 10, 2, 9, 0, 1, tzinfo=UTC)
+    t2 = datetime(2026, 10, 2, 9, 0, 2, tzinfo=UTC)
+
+    tx_payload = bytes(range(36))  # 39-byte ATT PDU (> 20-byte MTU)
+    rx_payload = bytes(range(100, 128))  # 31-byte ATT PDU
+
+    # Split TX into 3 ACL fragments (including tiny 2-byte final fragment < 12 bytes total)
+    tx_frames = _build_fragmented_att_frames(
+        0x52, 0x001A, tx_payload, [20, 17, 2], conn_handle=0x0040, start_pb_flag=0x00
+    )
+    # Split RX into 2 ACL fragments with PB=0x02 start on same conn_handle (interleaved!)
+    rx_frames = _build_fragmented_att_frames(
+        0x1B, 0x001D, rx_payload, [15, 16], conn_handle=0x0040, start_pb_flag=0x02
+    )
+    # Split another connection's TX where first fragment has only 1 byte of ATT header
+    other_payload = b"\xde\xad\xbe\xef" * 4
+    other_frames = _build_fragmented_att_frames(
+        0x12, 0x0022, other_payload, [1, 2, 16], conn_handle=0x0041, start_pb_flag=0x00
+    )
+
+    data = b"".join(
+        [
+            _build_header(DATALINK_H4),
+            _build_record(tx_frames[0], flags=0, ts=t0),
+            _build_record(rx_frames[0], flags=1, ts=t0),
+            _build_record(other_frames[0], flags=0, ts=t0),
+            _build_record(tx_frames[1], flags=0, ts=t1),
+            _build_record(rx_frames[1], flags=1, ts=t1),  # completes RX (record 5)
+            _build_record(other_frames[1], flags=0, ts=t1),
+            _build_record(tx_frames[2], flags=0, ts=t2),  # completes TX (record 7)
+            _build_record(other_frames[2], flags=0, ts=t2),  # completes other TX (record 8)
+        ]
+    )
+
+    by_bytes = parse_btsnoop_bytes(data)
+    by_stream = parse_btsnoop_stream(io.BytesIO(data), chunk_size=13)
+    assert by_bytes == by_stream
+    assert len(by_bytes) == 3
+
+    assert by_bytes[0].direction == "RX"
+    assert by_bytes[0].opcode == 0x1B
+    assert by_bytes[0].handle == 0x001D
+    assert by_bytes[0].payload == rx_payload
+
+    assert by_bytes[1].direction == "TX"
+    assert by_bytes[1].opcode == 0x52
+    assert by_bytes[1].handle == 0x001A
+    assert by_bytes[1].payload == tx_payload
+
+    assert by_bytes[2].direction == "TX"
+    assert by_bytes[2].opcode == 0x12
+    assert by_bytes[2].handle == 0x0022
+    assert by_bytes[2].payload == other_payload
+
+    # Inline handle filter + early limit stop still work with fragmented packets
+    filtered = parse_btsnoop_bytes(data, handle=0x001A, limit=1)
+    assert len(filtered) == 1
+    assert filtered[0].payload == tx_payload
+
+    log_file = tmp_path / "fragmented.log"
+    log_file.write_bytes(data)
+    assert parse_btsnoop_file(log_file) == by_bytes
+
+
+def test_reassembles_fragmented_h1_datalink() -> None:
+    ts = datetime(2026, 10, 2, 10, 0, 0, tzinfo=UTC)
+    payload = b"\x55" * 30
+    frames = _build_fragmented_att_frames(
+        0x12,
+        0x001A,
+        payload,
+        [16, 17],
+        conn_handle=0x0040,
+        start_pb_flag=0x00,
+        include_h4_indicator=False,
+    )
+    data = b"".join(
+        [
+            _build_header(DATALINK_H1),
+            _build_record(frames[0], flags=0x00, ts=ts),
+            _build_record(frames[1], flags=0x00, ts=ts),
+        ]
+    )
+    assert parse_btsnoop_bytes(data)[0].payload == payload
+    assert parse_btsnoop_stream(io.BytesIO(data), chunk_size=11)[0].payload == payload
+
+
+def test_orphan_and_oversized_continuations_handled_safely(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ts = datetime(2026, 10, 3, 12, 0, 0, tzinfo=UTC)
+
+    # 1) Orphan PB=0x01 continuation + stale ATT start reset by non-ATT SMP start
+    stale_att_start = _build_fragmented_att_frames(
+        0x12, 0x001A, b"\xaa" * 20, [10, 13], conn_handle=0x0040
+    )[0]
+    smp_start = _build_att_acl_frame(0x12, 0x001A, b"\x01\x02", cid=0x0006)
+    orphan_cont = _build_acl_raw_frame(b"\xbb" * 13, conn_handle=0x0040, pb_flag=0x01)
+
+    # 2) Oversized continuation exceeding expected l2cap_len is discarded cleanly
+    overflow_start = _build_fragmented_att_frames(
+        0x52, 0x001A, b"\xcc" * 10, [8, 5], conn_handle=0x0040
+    )[0]
+    overflow_cont = _build_acl_raw_frame(b"\xdd" * 12, conn_handle=0x0040, pb_flag=0x01)
+
+    # 3) Subsequent valid packet on same conn_handle still parses cleanly
+    valid_after = _build_att_acl_frame(0x52, 0x001A, b"\xfe\xed")
+
+    data = b"".join(
+        [
+            _build_header(DATALINK_H4),
+            _build_record(orphan_cont, flags=0, ts=ts),
+            _build_record(stale_att_start, flags=0, ts=ts),
+            _build_record(smp_start, flags=0, ts=ts),
+            _build_record(orphan_cont, flags=0, ts=ts),
+            _build_record(overflow_start, flags=0, ts=ts),
+            _build_record(overflow_cont, flags=0, ts=ts),
+            _build_record(valid_after, flags=0, ts=ts),
+        ]
+    )
+
+    by_bytes = parse_btsnoop_bytes(data)
+    by_stream = parse_btsnoop_stream(io.BytesIO(data), chunk_size=19)
+    assert by_bytes == by_stream
+    assert len(by_bytes) == 1
+    assert by_bytes[0].payload == b"\xfe\xed"
+
+    # 4) Start packet whose l2cap_len exceeds MAX_RECORD_FRAME_BYTES is ignored safely
+    monkeypatch.setattr(snoop_module, "MAX_RECORD_FRAME_BYTES", 64)
+    huge_l2cap_start = _build_acl_raw_frame(
+        struct.pack("<HH", 100, 0x0004) + bytes([0x52, 0x1A, 0x00]) + b"\x11" * 10,
+        conn_handle=0x0040,
+        pb_flag=0x00,
+    )
+    huge_cont = _build_acl_raw_frame(b"\x22" * 20, conn_handle=0x0040, pb_flag=0x01)
+    capped_data = b"".join(
+        [
+            _build_header(DATALINK_H4),
+            _build_record(huge_l2cap_start, flags=0, ts=ts),
+            _build_record(huge_cont, flags=0, ts=ts),
+            _build_record(valid_after, flags=0, ts=ts),
+        ]
+    )
+    assert [p.payload for p in parse_btsnoop_bytes(capped_data)] == [b"\xfe\xed"]
+    assert [p.payload for p in parse_btsnoop_stream(io.BytesIO(capped_data), chunk_size=16)] == [
+        b"\xfe\xed"
+    ]
