@@ -16,13 +16,21 @@ class WatchStore(context: Context) {
                 for (i in 0 until arr.length()) {
                     val parsed = runCatching {
                         val obj = arr.getJSONObject(i)
-                        val driverId = obj.optString("driverId").ifBlank { null }
-                        val lastSyncedIso = obj.optString("lastSyncedIso").ifBlank { null }
-                        SavedWatch(
-                            address = obj.getString("address"),
-                            name = obj.optString("name", "(unnamed)"),
-                            driverId = driverId,
-                            lastSyncedIso = lastSyncedIso,
+                        decodeWatchRecord(
+                            mapOf(
+                                "address" to obj.optString("address").takeUnless { it == "null" },
+                                "name" to obj.optString("name", "(unnamed)"),
+                                "driverId" to obj.optString("driverId"),
+                                "lastSyncedIso" to obj.optString("lastSyncedIso"),
+                                "stalenessReminderDays" to if (obj.has("stalenessReminderDays") &&
+                                    !obj.isNull("stalenessReminderDays")
+                                ) {
+                                    obj.optInt("stalenessReminderDays")
+                                } else {
+                                    null
+                                },
+                                "companionPresenceEnabled" to obj.optBoolean("companionPresenceEnabled", false),
+                            ),
                         )
                     }.getOrNull()
                     if (parsed != null) {
@@ -36,12 +44,7 @@ class WatchStore(context: Context) {
     fun saveWatches(watches: List<SavedWatch>) {
         val arr = JSONArray()
         for (watch in watches) {
-            val obj = JSONObject()
-                .put("address", watch.address)
-                .put("name", watch.name)
-                .put("driverId", watch.driverId.orEmpty())
-                .put("lastSyncedIso", watch.lastSyncedIso.orEmpty())
-            arr.put(obj)
+            arr.put(JSONObject(encodeWatchRecord(watch)))
         }
         prefs.edit().putString(KEY_WATCHES, arr.toString()).apply()
     }
@@ -51,17 +54,7 @@ class WatchStore(context: Context) {
         val index = current.indexOfFirst { it.address.equals(watch.address, ignoreCase = true) }
         val updated = if (index >= 0) {
             val existing = current[index]
-            val mergedName = if (watch.name == "(unnamed)" && existing.name != "(unnamed)") {
-                existing.name
-            } else {
-                watch.name
-            }
-            val merged = watch.copy(
-                name = mergedName,
-                driverId = watch.driverId ?: existing.driverId,
-                lastSyncedIso = watch.lastSyncedIso ?: existing.lastSyncedIso,
-            )
-            current.toMutableList().apply { set(index, merged) }
+            current.toMutableList().apply { set(index, mergeWatch(existing, watch)) }
         } else {
             current.plus(watch)
         }
@@ -83,6 +76,18 @@ class WatchStore(context: Context) {
                 watch
             }
         }
+        saveWatches(updated)
+        return updated
+    }
+
+    fun updateStalenessReminder(address: String, days: Int?): List<SavedWatch> {
+        val updated = applyStalenessReminderUpdate(loadWatches(), address, days)
+        saveWatches(updated)
+        return updated
+    }
+
+    fun updateCompanionPresence(address: String, enabled: Boolean): List<SavedWatch> {
+        val updated = applyCompanionPresenceUpdate(loadWatches(), address, enabled)
         saveWatches(updated)
         return updated
     }

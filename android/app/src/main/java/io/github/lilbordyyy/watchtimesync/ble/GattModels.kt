@@ -62,6 +62,8 @@ data class SavedWatch(
     val name: String,
     val driverId: String?,
     val lastSyncedIso: String? = null,
+    val stalenessReminderDays: Int? = null,
+    val companionPresenceEnabled: Boolean = false,
 )
 
 data class ScanResultItem(

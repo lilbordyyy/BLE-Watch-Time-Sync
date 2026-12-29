@@ -22,7 +22,10 @@
 - **Built-in GATT Inspector:** Inspect services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
 - **Safe by Default:** Blocks live writes for drivers marked `pending`.
 - **Sync All & 1-Tap Triggers:** Sync saved supported watches in order from the app (`Sync All`), the `Sync Watches` Quick Settings tile, or the `Sync All Watches` launcher shortcut, with live stage progress (including pairing confirmation prompts on DOM 3).
+- **Optional Sync Automation:** Get a notification after a time-zone or daylight-saving change, set per-watch staleness reminders, and add a native Home Screen widget with sync ages and a `Sync All` button. On Android 12+, you can opt in to associate a watch through Android Companion Device Manager and sync when it comes into Bluetooth range.
 - **Optional CTS Time Server:** Start the foreground-only `0x1805` GATT server to serve and notify the current time. It stops when the app leaves the foreground and does not run as a background service.
+
+Automation is local to the phone. Companion presence sync is opt-in and uses the Android system association flow. The app still has no `INTERNET` permission, cloud calls, WorkManager, or polling service.
 
 ## Quick Start
 
