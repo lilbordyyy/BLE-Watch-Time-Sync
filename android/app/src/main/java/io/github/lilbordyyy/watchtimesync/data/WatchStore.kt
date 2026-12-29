@@ -137,37 +137,38 @@ class WatchStore(context: Context) {
 
         internal fun parseWatches(raw: String): List<SavedWatch> = runCatching {
             val arr = JSONArray(raw)
-            buildList {
+            buildList<SavedWatch> {
                 for (i in 0 until arr.length()) {
-                    val parsed = runCatching {
+                    val parsed: SavedWatch? = runCatching<SavedWatch?> {
                         val obj = arr.getJSONObject(i)
-                        val historyList = if (!obj.has("driftHistory") || obj.isNull("driftHistory")) {
-                            null
-                        } else {
-                            obj.optJSONArray("driftHistory")?.let { history ->
-                                buildList {
-                                    for (index in 0 until history.length()) {
-                                        val sample = history.optJSONObject(index) ?: continue
-                                        add(
-                                            buildMap<String, Any?> {
-                                                put("timestampIso", sample.optNonNullString("timestampIso"))
-                                                put("driftSeconds", sample.optDouble("driftSeconds", Double.NaN))
-                                                if (sample.has("elapsedSinceLastSyncSeconds") &&
-                                                    !sample.isNull("elapsedSinceLastSyncSeconds")
-                                                ) {
-                                                    put(
-                                                        "elapsedSinceLastSyncSeconds",
-                                                        sample.optLong("elapsedSinceLastSyncSeconds", -1L),
-                                                    )
-                                                }
-                                            },
-                                        )
+                        val historyList: List<Map<String, Any?>>? =
+                            if (!obj.has("driftHistory") || obj.isNull("driftHistory")) {
+                                null
+                            } else {
+                                obj.optJSONArray("driftHistory")?.let { history ->
+                                    buildList<Map<String, Any?>> {
+                                        for (index in 0 until history.length()) {
+                                            val sample = history.optJSONObject(index) ?: continue
+                                            add(
+                                                buildMap<String, Any?> {
+                                                    put("timestampIso", sample.optNonNullString("timestampIso"))
+                                                    put("driftSeconds", sample.optDouble("driftSeconds", Double.NaN))
+                                                    if (sample.has("elapsedSinceLastSyncSeconds") &&
+                                                        !sample.isNull("elapsedSinceLastSyncSeconds")
+                                                    ) {
+                                                        put(
+                                                            "elapsedSinceLastSyncSeconds",
+                                                            sample.optLong("elapsedSinceLastSyncSeconds", -1L),
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
                         decodeWatchRecord(
-                            mapOf(
+                            mapOf<String, Any?>(
                                 "address" to obj.optNonNullString("address"),
                                 "name" to obj.optNonNullString("name", "(unnamed)"),
                                 "driverId" to obj.optNonNullString("driverId"),
