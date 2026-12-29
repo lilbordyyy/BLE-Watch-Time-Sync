@@ -7,13 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 
 class TimeSyncPolicyTest {
     @Test
     fun validatesSystemIanaAndFixedOffsetZones() {
-        assertEquals(ZoneOffset.UTC, validateTimeZoneId("UTC"))
+        assertEquals(ZoneId.of("UTC"), validateTimeZoneId("UTC"))
+        assertEquals(ZoneOffset.UTC, validateTimeZoneId("UTC").normalized())
         assertEquals(ZoneOffset.ofHoursMinutes(5, 30), validateTimeZoneId("+05:30"))
         assertEquals("Asia/Tokyo", validateTimeZoneId("Asia/Tokyo").id)
         assertTrue(runCatching { validateTimeZoneId("Not/AZone") }.isFailure)
