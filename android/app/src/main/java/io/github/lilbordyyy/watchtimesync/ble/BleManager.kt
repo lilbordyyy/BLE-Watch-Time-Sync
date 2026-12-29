@@ -651,6 +651,15 @@ class BleManager(private val context: Context) {
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val processOperationMutex = Mutex()
 
+        internal fun resolveTargetTime(
+            actualNow: ZonedDateTime,
+            timeZoneId: String?,
+            offsetSeconds: Int,
+        ): ZonedDateTime = if (timeZoneId.isNullOrBlank() && offsetSeconds == 0) {
+            actualNow
+        } else {
+            applyTimePolicy(actualNow, timeZoneId, offsetSeconds)
+        }
         internal suspend fun runOptionalGattStep(block: suspend () -> Unit) {
             try {
                 block()
@@ -804,7 +813,7 @@ class BleManager(private val context: Context) {
             }
 
             val actualNow = nowProvider()
-            val targetAtTz = applyTimePolicy(actualNow, timeZoneId, offsetSeconds)
+            val targetAtTz = resolveTargetTime(actualNow, timeZoneId, offsetSeconds)
             val (tzCmd, initialTimeCmd) = driver.buildSyncCommands(targetAtTz)
             onStage(SyncStage.WRITING_TIME)
 
@@ -827,7 +836,7 @@ class BleManager(private val context: Context) {
             } else {
                 actualNow
             }
-            val targetTime = applyTimePolicy(actualAlignedAt, timeZoneId, offsetSeconds)
+            val targetTime = resolveTargetTime(actualAlignedAt, timeZoneId, offsetSeconds)
             val timeCmd = initialTimeCmd.copy(payload = driver.encodeTimePayload(targetTime))
             val timeReply = writeAndAwait(
                 timeCmd,

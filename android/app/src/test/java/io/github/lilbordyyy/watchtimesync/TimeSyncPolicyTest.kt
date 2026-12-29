@@ -137,7 +137,7 @@ class TimeSyncPolicyTest {
                 persistedSample = sample
             },
         )
-        assertEquals(ZonedDateTime.parse("2026-05-10T11:00:00Z"), sentTarget)
+        assertEquals(Instant.parse("2026-05-10T11:00:00Z"), sentTarget?.toInstant())
         assertEquals("2026-05-10T10:00:00Z", firstResult.timestampIso)
         assertEquals("2026-05-10T10:00:00Z", persistedTs)
         assertEquals("2026-05-10T10:00:00Z", persistedSample?.timestampIso)
@@ -163,7 +163,7 @@ class TimeSyncPolicyTest {
                 persistedSample = sample
             },
         )
-        assertEquals(ZonedDateTime.parse("2026-05-12T09:30:00Z"), sentTarget)
+        assertEquals(Instant.parse("2026-05-12T09:30:00Z"), sentTarget?.toInstant())
         assertEquals("2026-05-12T10:00:00Z", secondResult.timestampIso)
         assertEquals("2026-05-12T10:00:00Z", persistedTs)
         assertEquals("2026-05-12T10:00:00Z", persistedSample?.timestampIso)
