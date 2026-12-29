@@ -30,6 +30,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var viewModel: MainViewModel
     private var hasPermissions by mutableStateOf(false)
     private var pendingSyncAll = false
+    private var pendingCtsServerStart = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -43,11 +44,22 @@ class MainActivity : ComponentActivity() {
                 pendingSyncAll = false
             }
         }
+        if (pendingCtsServerStart) {
+            pendingCtsServerStart = false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                viewModel.startCtsServer(advertise = true)
+            } else if (hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
+                viewModel.startCtsServer(hasPermission(Manifest.permission.BLUETOOTH_ADVERTISE))
+            } else {
+                viewModel.onCtsServerPermissionDenied()
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingSyncAll = savedInstanceState?.getBoolean(STATE_PENDING_SYNC_ALL) ?: false
+        pendingCtsServerStart = savedInstanceState?.getBoolean(STATE_PENDING_CTS_SERVER_START) ?: false
         viewModel = ViewModelProvider(
             this,
             MainViewModel.Factory(applicationContext),
@@ -67,6 +79,7 @@ class MainActivity : ComponentActivity() {
                     savedWatches = uiState.savedWatches,
                     scanResults = uiState.scanResults,
                     inspectionReport = uiState.inspectionReport,
+                    ctsServerStatus = uiState.ctsServerStatus,
                     onRequestPermissions = { requestBlePermissions() },
                     onScan = { viewModel.startScan() },
                     onSyncAll = { viewModel.syncAllWatches() },
@@ -76,6 +89,9 @@ class MainActivity : ComponentActivity() {
                     onRemoveWatch = { watch -> viewModel.removeWatch(watch) },
                     onCopyReport = { reportText -> copyToClipboard(reportText) },
                     onDismissReport = { viewModel.dismissInspectionReport() },
+                    onStartCtsServer = { requestCtsServerStart() },
+                    onStopCtsServer = { viewModel.stopCtsServer() },
+                    onPushCtsTimeNotification = { viewModel.pushCtsTimeNotification() },
                 )
             }
         }
@@ -92,6 +108,13 @@ class MainActivity : ComponentActivity() {
         continuePendingSyncAllIfReady()
     }
 
+    override fun onStop() {
+        if (!isChangingConfigurations) {
+            viewModel.stopCtsServer()
+        }
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -102,6 +125,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(STATE_PENDING_SYNC_ALL, pendingSyncAll)
+        outState.putBoolean(STATE_PENDING_CTS_SERVER_START, pendingCtsServerStart)
         super.onSaveInstanceState(outState)
     }
 
@@ -129,6 +153,28 @@ class MainActivity : ComponentActivity() {
     private fun requestBlePermissions() {
         permissionLauncher.launch(requiredPermissions())
     }
+
+    private fun requestCtsServerStart() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            viewModel.startCtsServer(advertise = true)
+            return
+        }
+        val connectGranted = hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+        val advertiseGranted = hasPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
+        if (connectGranted && advertiseGranted) {
+            viewModel.startCtsServer(advertise = true)
+            return
+        }
+        pendingCtsServerStart = true
+        val permissions = buildList {
+            if (!connectGranted) add(Manifest.permission.BLUETOOTH_CONNECT)
+            if (!advertiseGranted) add(Manifest.permission.BLUETOOTH_ADVERTISE)
+        }.toTypedArray()
+        permissionLauncher.launch(permissions)
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun handleSyncAllRequest() {
         pendingSyncAll = true
@@ -164,6 +210,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_SYNC_ALL = "io.github.lilbordyyy.watchtimesync.action.SYNC_ALL"
         private const val STATE_PENDING_SYNC_ALL = "pending_sync_all"
+        private const val STATE_PENDING_CTS_SERVER_START = "pending_cts_server_start"
 
         fun isSyncAllAction(action: String?): Boolean = action == ACTION_SYNC_ALL
 

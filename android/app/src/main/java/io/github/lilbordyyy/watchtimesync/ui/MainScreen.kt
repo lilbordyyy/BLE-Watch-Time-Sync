@@ -23,11 +23,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.github.lilbordyyy.watchtimesync.ble.GattInspectionReport
+import io.github.lilbordyyy.watchtimesync.ble.CtsServerStatus
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.ble.ScanResultItem
 import io.github.lilbordyyy.watchtimesync.ble.SyncState
@@ -40,6 +45,7 @@ fun MainScreen(
     savedWatches: List<SavedWatch>,
     scanResults: List<ScanResultItem>,
     inspectionReport: GattInspectionReport?,
+    ctsServerStatus: CtsServerStatus,
     onRequestPermissions: () -> Unit,
     onScan: () -> Unit,
     onSyncAll: () -> Unit,
@@ -49,7 +55,11 @@ fun MainScreen(
     onRemoveWatch: (SavedWatch) -> Unit,
     onCopyReport: (String) -> Unit,
     onDismissReport: () -> Unit,
+    onStartCtsServer: () -> Unit,
+    onStopCtsServer: () -> Unit,
+    onPushCtsTimeNotification: () -> Unit,
 ) {
+    var ctsServerExpanded by rememberSaveable { mutableStateOf(false) }
     val isBusy = syncState.isBusy
     val syncableWatchCount = savedWatches.count { watch ->
         watch.driverId?.let { DriverRegistry.findById(it)?.canWriteSafely() } == true
@@ -93,7 +103,7 @@ fun MainScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                             )
                             Button(onClick = onRequestPermissions) {
-                                Text("Grant Permissions")
+                                Text("Grant Permissions", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -106,7 +116,95 @@ fun MainScreen(
                     enabled = hasPermissions && !isBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (syncState is SyncState.Scanning) "Scanning..." else "Scan Nearby Watches")
+                    Text(
+                        text = if (syncState is SyncState.Scanning) "Scanning..." else "Scan Nearby Watches",
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "CTS Time Server (0x1805)",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { ctsServerExpanded = !ctsServerExpanded }) {
+                                Text(
+                                    text = if (ctsServerExpanded) "Hide" else "Show",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (ctsServerStatus.isRunning) "Active" else "Inactive",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (ctsServerExpanded) {
+                            Text(
+                                text = "Foreground only. Advertising is optional.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = ctsServerStatus.statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Connected watches: ${ctsServerStatus.connectedDeviceCount}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = "Subscribed watches: ${ctsServerStatus.subscribedDeviceCount}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = "Last served: ${ctsServerStatus.lastServedIso ?: "Never"}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        if (ctsServerStatus.isRunning) onStopCtsServer() else onStartCtsServer()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = if (ctsServerStatus.isRunning) "Stop Server" else "Start Server",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onPushCtsTimeNotification,
+                                    enabled = ctsServerStatus.isRunning &&
+                                        ctsServerStatus.subscribedDeviceCount > 0,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Push Time Notification",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -292,12 +390,12 @@ fun MainScreen(
             },
             confirmButton = {
                 Button(onClick = { onCopyReport(shareText) }) {
-                    Text("Copy Report")
+                    Text("Copy Report", maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
                 TextButton(onClick = onDismissReport) {
-                    Text("Close")
+                    Text("Close", maxLines = 1, softWrap = false)
                 }
             },
         )

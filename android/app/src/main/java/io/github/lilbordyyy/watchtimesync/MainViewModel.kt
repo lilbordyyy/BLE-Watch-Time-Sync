@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import io.github.lilbordyyy.watchtimesync.ble.BleManager
+import io.github.lilbordyyy.watchtimesync.ble.CtsGattServerManager
+import io.github.lilbordyyy.watchtimesync.ble.CtsServerController
+import io.github.lilbordyyy.watchtimesync.ble.CtsServerStatus
 import io.github.lilbordyyy.watchtimesync.ble.GattInspectionReport
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.ble.ScanResultItem
@@ -36,6 +39,7 @@ data class MainUiState(
     val savedWatches: List<SavedWatch> = emptyList(),
     val scanResults: List<ScanResultItem> = emptyList(),
     val inspectionReport: GattInspectionReport? = null,
+    val ctsServerStatus: CtsServerStatus = CtsServerStatus(),
 )
 
 internal interface WatchBleClient {
@@ -92,6 +96,14 @@ private class WatchStoreRepository(private val watchStore: WatchStore) : WatchRe
         watchStore.markSynced(address, timestampIso)
 }
 
+private object NoopCtsServerController : CtsServerController {
+    override val status: StateFlow<CtsServerStatus> = MutableStateFlow(CtsServerStatus())
+    override fun start(advertise: Boolean) = Unit
+    override fun stop() = Unit
+    override fun pushTimeNotification() = Unit
+    override fun onPermissionDenied() = Unit
+}
+
 /**
  * Retains BleManager, WatchStore, active BLE coroutines, and UI state across
  * Activity configuration changes so rotations never abort in-flight operations
@@ -103,6 +115,7 @@ class MainViewModel internal constructor(
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val driverLookup: (String) -> WatchDriver? = DriverRegistry::findById,
+    private val ctsServerController: CtsServerController = NoopCtsServerController,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val storeMutex = Mutex()
@@ -113,6 +126,11 @@ class MainViewModel internal constructor(
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
+        scope.launch {
+            ctsServerController.status.collect { status ->
+                _uiState.update { it.copy(ctsServerStatus = status) }
+            }
+        }
         initialLoadJob = scope.launch {
             runStoreUpdate { watchRepository.loadWatches() }
         }
@@ -309,7 +327,40 @@ class MainViewModel internal constructor(
         _uiState.update { it.copy(inspectionReport = null) }
     }
 
+    fun startCtsServer(advertise: Boolean) {
+        if (!bleClient.isBluetoothReady()) {
+            _uiState.update {
+                it.copy(
+                    ctsServerStatus = CtsServerStatus(
+                        isRunning = false,
+                        isAdvertising = false,
+                        statusMessage = "Enable Bluetooth first",
+                    ),
+                )
+            }
+            return
+        }
+        ctsServerController.start(advertise)
+        _uiState.update { it.copy(ctsServerStatus = ctsServerController.status.value) }
+    }
+
+    fun stopCtsServer() {
+        ctsServerController.stop()
+        _uiState.update { it.copy(ctsServerStatus = ctsServerController.status.value) }
+    }
+
+    fun pushCtsTimeNotification() {
+        ctsServerController.pushTimeNotification()
+        _uiState.update { it.copy(ctsServerStatus = ctsServerController.status.value) }
+    }
+
+    fun onCtsServerPermissionDenied() {
+        ctsServerController.onPermissionDenied()
+        _uiState.update { it.copy(ctsServerStatus = ctsServerController.status.value) }
+    }
+
     override fun onCleared() {
+        ctsServerController.stop()
         scope.cancel()
         super.onCleared()
     }
@@ -333,9 +384,11 @@ class MainViewModel internal constructor(
                 return MainViewModel(
                     bleClient = BleManagerClient(BleManager(context)),
                     watchRepository = WatchStoreRepository(WatchStore(context)),
+                    ctsServerController = CtsGattServerManager(context),
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
+
     }
 }

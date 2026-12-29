@@ -17,23 +17,41 @@ class StandardCtsDriver : WatchDriver {
      * Exact 10-byte Bluetooth SIG Current Time format matching
      * poc-python/src/ble_watch_timesync/drivers/standard_cts.py.
      */
-    override fun encodeTimePayload(now: ZonedDateTime): ByteArray {
-        val year = now.year
-        require(year in 0..0xFFFF) { "Year must be in 0..65535, got $year" }
-        val microseconds = now.nano / 1_000
-        val fractions256 = ((microseconds.toLong() * 256L) / 1_000_000L).toInt().coerceIn(0, 255)
-        return byteArrayOf(
-            (year and 0xFF).toByte(),
-            ((year shr 8) and 0xFF).toByte(),
-            now.monthValue.toByte(),
-            now.dayOfMonth.toByte(),
-            now.hour.toByte(),
-            now.minute.toByte(),
-            now.second.toByte(),
-            now.dayOfWeek.value.toByte(), // ISO: 1 = Mon .. 7 = Sun
-            fractions256.toByte(),
-            ADJUST_REASON_MANUAL,
-        )
+    override fun encodeTimePayload(now: ZonedDateTime): ByteArray =
+        encodeTimePayload(now, ADJUST_REASON_MANUAL)
+
+    companion object {
+        val SERVICE_UUID: UUID = UUID.fromString("00001805-0000-1000-8000-00805f9b34fb")
+        val CHAR_UUID: UUID = UUID.fromString("00002a2b-0000-1000-8000-00805f9b34fb")
+        val LOCAL_TIME_INFO_CHAR_UUID: UUID = UUID.fromString("00002a0f-0000-1000-8000-00805f9b34fb")
+
+        const val ADJUST_REASON_NONE: Byte = 0x00
+        const val ADJUST_REASON_MANUAL: Byte = 0x01
+        const val ADJUST_REASON_EXTERNAL_REFERENCE: Byte = 0x02
+        const val ADJUST_REASON_TIME_ZONE_CHANGE: Byte = 0x04
+        const val ADJUST_REASON_DST_CHANGE: Byte = 0x08
+
+        fun encodeTimePayload(
+            now: ZonedDateTime,
+            adjustReason: Byte = ADJUST_REASON_MANUAL,
+        ): ByteArray {
+            val year = now.year
+            require(year in 0..0xFFFF) { "Year must be in 0..65535, got $year" }
+            val microseconds = now.nano / 1_000
+            val fractions256 = ((microseconds.toLong() * 256L) / 1_000_000L).toInt().coerceIn(0, 255)
+            return byteArrayOf(
+                (year and 0xFF).toByte(),
+                ((year shr 8) and 0xFF).toByte(),
+                now.monthValue.toByte(),
+                now.dayOfMonth.toByte(),
+                now.hour.toByte(),
+                now.minute.toByte(),
+                now.second.toByte(),
+                now.dayOfWeek.value.toByte(), // ISO: 1 = Mon .. 7 = Sun
+                fractions256.toByte(),
+                adjustReason,
+            )
+        }
     }
 
     override fun buildSyncCommands(now: ZonedDateTime): List<GattWriteCommand> {
@@ -45,11 +63,5 @@ class StandardCtsDriver : WatchDriver {
                 withResponse = true,
             ),
         )
-    }
-
-    companion object {
-        val SERVICE_UUID: UUID = UUID.fromString("00001805-0000-1000-8000-00805f9b34fb")
-        val CHAR_UUID: UUID = UUID.fromString("00002a2b-0000-1000-8000-00805f9b34fb")
-        private const val ADJUST_REASON_MANUAL: Byte = 0x01
     }
 }

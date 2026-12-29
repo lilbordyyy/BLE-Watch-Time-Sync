@@ -22,6 +22,7 @@
 - **Built-in GATT Inspector:** Inspect services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
 - **Safe by Default:** Blocks live writes for drivers marked `pending`.
 - **Sync All & 1-Tap Triggers:** Sync saved supported watches in order from the app (`Sync All`), the `Sync Watches` Quick Settings tile, or the `Sync All Watches` launcher shortcut, with live stage progress (including pairing confirmation prompts on DOM 3).
+- **Optional CTS Time Server:** Start the foreground-only `0x1805` GATT server to serve and notify the current time. It stops when the app leaves the foreground and does not run as a background service.
 
 ## Quick Start
 
@@ -48,6 +49,9 @@ It sets the time on supported Bluetooth smartwatches directly from your Android 
 
 **Does it track my health data or connect to the internet?**
 No. The app has zero `INTERNET` permission (verified automatically on every build) and only syncs the clock.
+
+**Can a watch read time from the phone?**
+Yes. Expand the CTS Time Server card and start it while the app is open. Advertising is optional; the GATT server can run without it.
 
 **Why does Android ask me to allow installing unknown apps?**
 Because you download the APK directly from GitHub Releases instead of Google Play. Android always asks for confirmation before installing APKs outside the Play Store.
