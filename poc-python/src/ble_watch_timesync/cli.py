@@ -13,15 +13,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ble_watch_timesync.drivers import get_driver, list_drivers, match_drivers
-from ble_watch_timesync.drivers.sm_fit_dom3 import SmFitDom3Driver
-from ble_watch_timesync.drivers.standard_cts import StandardCtsDriver
-from ble_watch_timesync.time_policy import (
-    apply_time_policy,
-    format_drift,
-    parse_at,
-    resolve_timezone,
-)
+
+def get_driver(driver_id: str) -> Any:
+    """Lazy wrapper so CLI startup avoids importing drivers until needed."""
+    from ble_watch_timesync.drivers import get_driver as _get_driver
+
+    return _get_driver(driver_id)
 
 
 def _parse_hex_handle(value: str) -> int:
@@ -80,6 +77,8 @@ def _atomic_write_text(dest: Path, text: str) -> None:
 
 async def _cmd_scan(timeout: float) -> int:
     from bleak import BleakError, BleakScanner
+
+    from ble_watch_timesync.drivers import match_drivers
 
     try:
         discovered = await BleakScanner.discover(timeout=timeout, return_adv=True)
@@ -351,6 +350,8 @@ def _cmd_sync_dry_run(
     adjustment_seconds: int = 0,
     at: str | None = None,
 ) -> int:
+    from ble_watch_timesync.time_policy import apply_time_policy, parse_at, resolve_timezone
+
     try:
         driver = get_driver(driver_id)
     except KeyError as exc:
@@ -418,6 +419,15 @@ async def _cmd_sync(
         )
         return 1
 
+    from ble_watch_timesync.drivers.sm_fit_dom3 import SmFitDom3Driver
+    from ble_watch_timesync.drivers.standard_cts import StandardCtsDriver
+    from ble_watch_timesync.time_policy import (
+        apply_time_policy,
+        format_drift,
+        parse_at,
+        resolve_timezone,
+    )
+
     try:
         zone = resolve_timezone(time_zone)
         fixed_time = (
@@ -478,6 +488,14 @@ async def _cmd_drift(
 ) -> int:
     """Read CTS Current Time once and report drift without writing to the watch."""
     from bleak import BleakClient, BleakError
+
+    from ble_watch_timesync.drivers.standard_cts import StandardCtsDriver
+    from ble_watch_timesync.time_policy import (
+        apply_time_policy,
+        format_drift,
+        parse_at,
+        resolve_timezone,
+    )
 
     try:
         zone = resolve_timezone(time_zone)
@@ -616,12 +634,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Write a sanitized Markdown protocol draft matching docs/protocols/.",
     )
 
-    driver_ids = [drv.id for drv in list_drivers()]
     sync_parser = subparsers.add_parser("sync", help="Sync current local time to a watch.")
     sync_parser.add_argument(
         "--driver",
         required=True,
-        help=f"Driver id to use ({', '.join(driver_ids)}; legacy aliases supported).",
+        help="Driver id to use (cts, kospet_tank_t2, sm_fit_dom3; legacy aliases supported).",
     )
     sync_parser.add_argument("--address", required=True, help="Target BLE device address.")
     sync_parser.add_argument(

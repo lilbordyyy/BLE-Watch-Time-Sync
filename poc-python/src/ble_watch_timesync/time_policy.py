@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from typing import Any
+
+ZoneInfo: Any = None
 
 
 def resolve_timezone(time_zone: str | None = None) -> tzinfo:
@@ -18,8 +19,12 @@ def resolve_timezone(time_zone: str | None = None) -> tzinfo:
 
         return timezone(timedelta(minutes=parse_tz_offset(value)))
     except ValueError as offset_error:
+        from zoneinfo import ZoneInfo as _ZoneInfo
+        from zoneinfo import ZoneInfoNotFoundError
+
+        zone_cls = _ZoneInfo if ZoneInfo is None else ZoneInfo
         try:
-            return ZoneInfo(value)
+            return zone_cls(value)
         except ZoneInfoNotFoundError as zone_error:
             message = f"Unknown timezone {value!r}; use an IANA name or UTC offset."
             if zone_error.args:
@@ -71,13 +76,17 @@ def plan_second_boundary(value: datetime) -> float:
 
 async def align_to_second_boundary(
     value: datetime,
-    sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    sleeper: Callable[[float], Awaitable[None]] | None = None,
     now_provider: Callable[[], datetime] | None = None,
 ) -> datetime:
     """Wait for the next second and return ceil(value) (or newer second if delayed)."""
     delay = plan_second_boundary(value)
     if delay == 0.0:
         return value
+    if sleeper is None:
+        import asyncio
+
+        sleeper = asyncio.sleep
     target = value.replace(microsecond=0) + timedelta(seconds=1)
     await sleeper(delay)
     if now_provider is not None:

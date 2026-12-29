@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import struct
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from ble_watch_timesync.driver import WatchDriver, require_aware_datetime
-from ble_watch_timesync.time_policy import align_to_second_boundary
 
 if TYPE_CHECKING:
     from bleak import BleakClient
@@ -59,9 +57,14 @@ class KospetT2Driver(WatchDriver):
         *,
         align_second: bool = True,
         now_provider: Callable[[], datetime] | None = None,
-        sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        sleeper: Callable[[float], Awaitable[None]] | None = None,
     ) -> bytes:
         """Enable notifications on 0x33F2, then write the 8-byte command to 0x33F1."""
+        import asyncio
+
+        from ble_watch_timesync.time_policy import align_to_second_boundary
+
+        effective_sleeper = asyncio.sleep if sleeper is None else sleeper
         self.last_synced_at = None
 
         def _ignore_notify(_handle: object, _data: bytearray) -> None:
@@ -73,7 +76,7 @@ class KospetT2Driver(WatchDriver):
             if align_second and self.align_to_second_boundary:
                 dt = await align_to_second_boundary(
                     dt,
-                    sleeper=sleeper,
+                    sleeper=effective_sleeper,
                     now_provider=now_provider,
                 )
             self.last_synced_at = dt
