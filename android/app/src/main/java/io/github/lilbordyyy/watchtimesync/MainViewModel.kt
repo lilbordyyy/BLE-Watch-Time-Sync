@@ -7,6 +7,7 @@ import io.github.lilbordyyy.watchtimesync.ble.BleManager
 import io.github.lilbordyyy.watchtimesync.ble.GattInspectionReport
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.ble.ScanResultItem
+import io.github.lilbordyyy.watchtimesync.ble.SyncStage
 import io.github.lilbordyyy.watchtimesync.ble.SyncState
 import io.github.lilbordyyy.watchtimesync.data.WatchStore
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
@@ -43,7 +44,11 @@ internal interface WatchBleClient {
     fun clearSession(address: String)
     suspend fun scanDevices(onResult: (List<ScanResultItem>) -> Unit): List<ScanResultItem>
     suspend fun inspectDevice(address: String, fallbackName: String): GattInspectionReport
-    suspend fun syncTime(address: String, driver: WatchDriver): ZonedDateTime
+    suspend fun syncTime(
+        address: String,
+        driver: WatchDriver,
+        onStage: (SyncStage) -> Unit,
+    ): ZonedDateTime
 }
 
 internal interface WatchRepository {
@@ -72,7 +77,8 @@ private class BleManagerClient(private val bleManager: BleManager) : WatchBleCli
     override suspend fun syncTime(
         address: String,
         driver: WatchDriver,
-    ): ZonedDateTime = bleManager.syncTime(address, driver)
+        onStage: (SyncStage) -> Unit,
+    ): ZonedDateTime = bleManager.syncTime(address, driver, onStage = onStage)
 }
 
 private class WatchStoreRepository(private val watchStore: WatchStore) : WatchRepository {
@@ -101,12 +107,13 @@ class MainViewModel internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val storeMutex = Mutex()
     private var activeBleJob: Job? = null
+    private lateinit var initialLoadJob: Job
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
-        scope.launch {
+        initialLoadJob = scope.launch {
             runStoreUpdate { watchRepository.loadWatches() }
         }
     }
@@ -155,10 +162,12 @@ class MainViewModel internal constructor(
             _uiState.update { it.copy(syncState = SyncState.Error("Protocol pending capture")) }
             return
         }
-        _uiState.update { it.copy(syncState = SyncState.Connecting(watch.name)) }
+        _uiState.update { it.copy(syncState = SyncState.Syncing(watch.name)) }
         activeBleJob = scope.launch {
             try {
-                val syncedAt = bleClient.syncTime(watch.address, driver)
+                val syncedAt = bleClient.syncTime(watch.address, driver) { stage ->
+                    _uiState.update { it.copy(syncState = SyncState.Syncing(watch.name, stage)) }
+                }
                 val ts = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                 runStoreUpdate { watchRepository.markSynced(watch.address, ts) }
                 _uiState.update { it.copy(syncState = SyncState.Synced(watch.name, ts)) }
@@ -168,6 +177,75 @@ class MainViewModel internal constructor(
                 throw exc
             } catch (exc: Exception) {
                 _uiState.update { it.copy(syncState = SyncState.Error(exc.message ?: "Sync failed")) }
+            }
+        }
+    }
+
+    fun syncAllWatches() {
+        if (activeBleJob?.isActive == true) return
+        if (!bleClient.isBluetoothReady()) {
+            _uiState.update { it.copy(syncState = SyncState.Error("Enable Bluetooth first")) }
+            return
+        }
+        activeBleJob = scope.launch {
+            initialLoadJob.join()
+            val savedWatches = _uiState.value.savedWatches
+            val syncableWatches = savedWatches.mapNotNull { watch ->
+                val driver = watch.driverId?.let { driverLookup(it) }
+                if (driver?.canWriteSafely() == true) watch to driver else null
+            }
+            if (syncableWatches.isEmpty()) {
+                _uiState.update { it.copy(syncState = SyncState.Error("No syncable saved watches")) }
+                return@launch
+            }
+
+            var succeeded = 0
+            var failed = 0
+            val skipped = savedWatches.size - syncableWatches.size
+            val syncableTotal = syncableWatches.size
+            syncableWatches.forEachIndexed { index, (watch, driver) ->
+                _uiState.update {
+                    it.copy(
+                        syncState = SyncState.Syncing(
+                            target = watch.name,
+                            batchIndex = index + 1,
+                            batchTotal = syncableTotal,
+                        ),
+                    )
+                }
+                try {
+                    val syncedAt = bleClient.syncTime(watch.address, driver) { stage ->
+                        _uiState.update {
+                            it.copy(
+                                syncState = SyncState.Syncing(
+                                    target = watch.name,
+                                    stage = stage,
+                                    batchIndex = index + 1,
+                                    batchTotal = syncableTotal,
+                                ),
+                            )
+                        }
+                    }
+                    val timestamp = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                    runStoreUpdate { watchRepository.markSynced(watch.address, timestamp) }
+                    succeeded++
+                } catch (_: TimeoutCancellationException) {
+                    failed++
+                } catch (exc: CancellationException) {
+                    throw exc
+                } catch (_: Exception) {
+                    failed++
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    syncState = SyncState.BatchSynced(
+                        succeeded = succeeded,
+                        total = syncableTotal,
+                        failed = failed,
+                        skipped = skipped,
+                    ),
+                )
             }
         }
     }

@@ -23,6 +23,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -41,6 +42,7 @@ fun MainScreen(
     inspectionReport: GattInspectionReport?,
     onRequestPermissions: () -> Unit,
     onScan: () -> Unit,
+    onSyncAll: () -> Unit,
     onSaveDevice: (ScanResultItem) -> Unit,
     onSyncWatch: (SavedWatch) -> Unit,
     onInspectWatch: (SavedWatch) -> Unit,
@@ -48,7 +50,10 @@ fun MainScreen(
     onCopyReport: (String) -> Unit,
     onDismissReport: () -> Unit,
 ) {
-    val isBusy = syncState is SyncState.Scanning || syncState is SyncState.Connecting
+    val isBusy = syncState.isBusy
+    val syncableWatchCount = savedWatches.count { watch ->
+        watch.driverId?.let { DriverRegistry.findById(it)?.canWriteSafely() } == true
+    }
 
     Scaffold { innerPadding ->
         LazyColumn(
@@ -106,10 +111,27 @@ fun MainScreen(
             }
 
             item {
-                Text(
-                    text = "Saved Watches",
-                    style = MaterialTheme.typography.titleMedium,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Saved Watches",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = onSyncAll,
+                        enabled = hasPermissions && syncableWatchCount >= 2 && !isBusy,
+                    ) {
+                        Text(
+                            text = "Sync All",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
 
             if (savedWatches.isEmpty()) {

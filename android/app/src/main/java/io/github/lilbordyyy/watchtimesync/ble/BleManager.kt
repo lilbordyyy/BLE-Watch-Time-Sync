@@ -164,6 +164,7 @@ class BleManager(private val context: Context) {
         address: String,
         driver: WatchDriver,
         nowProvider: () -> ZonedDateTime = { ZonedDateTime.now() },
+        onStage: (SyncStage) -> Unit = {},
     ): ZonedDateTime = withExclusiveBle {
         withContext(Dispatchers.IO) {
             if (!driver.canWriteSafely()) {
@@ -171,14 +172,19 @@ class BleManager(private val context: Context) {
                     "Refusing live write: ${driver.displayName} is '${driver.confidence.label}'",
                 )
             }
+            onStage(SyncStage.CONNECTING)
             if (driver is SmFitDom3Driver) {
-                return@withContext syncSmFitDom3(address, driver, nowProvider)
+                return@withContext syncSmFitDom3(address, driver, nowProvider, onStage)
             }
             withConnectedGatt(address, requestMtu = driver.needsExtendedMtu) { session ->
                 val services = session.discoverServices()
+                if (driver.notifyTargets.isNotEmpty()) {
+                    onStage(SyncStage.ENABLING_NOTIFICATIONS)
+                }
                 enableDriverNotifications(session, services, driver)
                 val syncedAt = nowProvider()
                 val commands = driver.buildSyncCommands(syncedAt)
+                onStage(SyncStage.WRITING_TIME)
                 commandQueue.runAll(commands) { cmd ->
                     val char = findCharacteristic(services, cmd)
                         ?: throw IllegalStateException(
@@ -195,9 +201,13 @@ class BleManager(private val context: Context) {
         address: String,
         driver: SmFitDom3Driver,
         nowProvider: () -> ZonedDateTime,
+        onStage: (SyncStage) -> Unit,
     ): ZonedDateTime {
         return withConnectedGatt(address, requestMtu = driver.needsExtendedMtu) { session ->
             val services = session.discoverServices()
+            if (driver.notifyTargets.isNotEmpty()) {
+                onStage(SyncStage.ENABLING_NOTIFICATIONS)
+            }
             enableDriverNotifications(session, services, driver)
 
             val sessionKey = address.uppercase()
@@ -214,6 +224,7 @@ class BleManager(private val context: Context) {
                 randomIdProvider = { Random.nextInt(1, Int.MAX_VALUE) },
                 clearCachedSession = { clearSession(sessionKey) },
                 saveCachedSession = { savedId -> sessionPrefs.edit().putInt(sessionKey, savedId).apply() },
+                onStage = onStage,
                 writeAndAwait = { cmd, expectedCmd, expectedKey, timeoutMs ->
                     writeAndAwaitReply(
                         session = session,
@@ -658,6 +669,7 @@ class BleManager(private val context: Context) {
             randomIdProvider: () -> Int,
             clearCachedSession: () -> Unit,
             saveCachedSession: (Int) -> Unit,
+            onStage: (SyncStage) -> Unit = {},
             writeAndAwait: suspend (
                 cmd: GattWriteCommand,
                 expectedCmd: Int,
@@ -680,6 +692,7 @@ class BleManager(private val context: Context) {
             }
 
             if (activeSessionId == null) {
+                onStage(SyncStage.CONFIRM_PAIRING)
                 val randomId = randomIdProvider()
                 val reply = writeAndAwait(
                     driver.buildIdentityCommand(randomId),
@@ -698,6 +711,7 @@ class BleManager(private val context: Context) {
 
             val syncedAt = nowProvider()
             val (tzCmd, timeCmd) = driver.buildSyncCommands(syncedAt)
+            onStage(SyncStage.WRITING_TIME)
 
             val tzReply = writeAndAwait(
                 tzCmd,

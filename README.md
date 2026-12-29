@@ -21,6 +21,7 @@
 - **No Vendor Apps:** No accounts, no cloud servers, and no phone telemetry. Time sync only (no health tracking, notifications, watch faces, or firmware updates).
 - **Built-in GATT Inspector:** Inspect services, characteristics, and Battery `%`, then copy a redacted text report (`Address: REDACTED`).
 - **Safe by Default:** Blocks live writes for drivers marked `pending`.
+- **Sync All & 1-Tap Triggers:** Sync saved supported watches in order from the app (`Sync All`), the `Sync Watches` Quick Settings tile, or the `Sync All Watches` launcher shortcut, with live stage progress (including pairing confirmation prompts on DOM 3).
 
 ## Quick Start
 

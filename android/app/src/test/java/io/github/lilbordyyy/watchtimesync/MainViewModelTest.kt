@@ -5,6 +5,7 @@ package io.github.lilbordyyy.watchtimesync
 import io.github.lilbordyyy.watchtimesync.ble.GattInspectionReport
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.ble.ScanResultItem
+import io.github.lilbordyyy.watchtimesync.ble.SyncStage
 import io.github.lilbordyyy.watchtimesync.ble.SyncState
 import io.github.lilbordyyy.watchtimesync.driver.DriverConfidence
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
@@ -114,6 +115,9 @@ class MainViewModelTest {
         var syncHandler: suspend (String, WatchDriver) -> ZonedDateTime = { _, _ ->
             ZonedDateTime.of(2026, 5, 13, 12, 0, 0, 0, ZoneOffset.UTC)
         }
+        var stagesToEmit: List<SyncStage> = emptyList()
+        var stageObserver: ((SyncStage) -> Unit)? = null
+        val syncCalls = mutableListOf<String>()
 
         override fun isBluetoothReady(): Boolean = bluetoothReady
         override fun isLocationReadyForScan(): Boolean = locationReady
@@ -133,7 +137,15 @@ class MainViewModelTest {
         override suspend fun syncTime(
             address: String,
             driver: WatchDriver,
-        ): ZonedDateTime = syncHandler(address, driver)
+            onStage: (SyncStage) -> Unit,
+        ): ZonedDateTime {
+            syncCalls += address
+            stagesToEmit.forEach { stage ->
+                onStage(stage)
+                stageObserver?.invoke(stage)
+            }
+            return syncHandler(address, driver)
+        }
     }
 
     private class PendingDriver : WatchDriver {
@@ -404,6 +416,188 @@ class MainViewModelTest {
     }
 
     @Test
+    fun singleSyncForwardsStagesToSyncState() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val watch = SavedWatch(fakeAddress1, "TANK T2", "kospet_tank_t2")
+        val repo = FakeWatchRepository(listOf(watch))
+        val ble = FakeBleClient()
+        val vm = MainViewModel(ble, repo, mainDispatcher = base, ioDispatcher = base)
+        advanceUntilIdle()
+
+        ble.stagesToEmit = listOf(
+            SyncStage.CONNECTING,
+            SyncStage.ENABLING_NOTIFICATIONS,
+            SyncStage.WRITING_TIME,
+        )
+        val observedStages = mutableListOf<SyncState>()
+        ble.stageObserver = { stage -> observedStages += vm.uiState.value.syncState }
+
+        vm.syncWatch(watch)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                SyncState.Syncing(watch.name, SyncStage.CONNECTING),
+                SyncState.Syncing(watch.name, SyncStage.ENABLING_NOTIFICATIONS),
+                SyncState.Syncing(watch.name, SyncStage.WRITING_TIME),
+            ),
+            observedStages,
+        )
+        assertEquals(SyncState.Synced(watch.name, "2026-05-13T12:00:00Z"), vm.uiState.value.syncState)
+        vm.clearForTest()
+    }
+
+    @Test
+    fun syncAllSucceedsAndPersistsEachWatchWithBatchProgressAndStages() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val watches = listOf(
+            SavedWatch(fakeAddress1, "TANK T2", "kospet_tank_t2"),
+            SavedWatch(fakeAddress2, "CTS watch", "cts"),
+        )
+        val repo = FakeWatchRepository(watches)
+        val ble = FakeBleClient()
+        ble.stagesToEmit = listOf(SyncStage.CONNECTING, SyncStage.WRITING_TIME)
+        val vm = MainViewModel(ble, repo, mainDispatcher = base, ioDispatcher = base)
+        val observedStates = mutableListOf<SyncState>()
+        ble.stageObserver = { observedStates += vm.uiState.value.syncState }
+        advanceUntilIdle()
+
+        vm.syncAllWatches()
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                SyncState.Syncing("TANK T2", SyncStage.CONNECTING, batchIndex = 1, batchTotal = 2),
+                SyncState.Syncing("TANK T2", SyncStage.WRITING_TIME, batchIndex = 1, batchTotal = 2),
+                SyncState.Syncing("CTS watch", SyncStage.CONNECTING, batchIndex = 2, batchTotal = 2),
+                SyncState.Syncing("CTS watch", SyncStage.WRITING_TIME, batchIndex = 2, batchTotal = 2),
+            ),
+            observedStates,
+        )
+        assertEquals(SyncState.BatchSynced(2, 2, 0), vm.uiState.value.syncState)
+        assertEquals("Synced 2/2", vm.uiState.value.syncState.message)
+        assertEquals(watches.map { it.address }, ble.syncCalls)
+        assertTrue(vm.uiState.value.savedWatches.all { it.lastSyncedIso == "2026-05-13T12:00:00Z" })
+        vm.clearForTest()
+    }
+
+    @Test
+    fun syncAllContinuesAfterTimeoutAndWatchFailure() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val watches = listOf(
+            SavedWatch(fakeAddress1, "First", "kospet_tank_t2"),
+            SavedWatch(fakeAddress2, "Second", "cts"),
+            SavedWatch("AA:BB:CC:DD:EE:03", "Third", "kospet_tank_t2"),
+        )
+        val repo = FakeWatchRepository(watches)
+        val ble = FakeBleClient()
+        ble.syncHandler = { address, _ ->
+            when (address) {
+                fakeAddress1 -> withTimeout(50L) {
+                    delay(500L)
+                    ZonedDateTime.of(2026, 5, 13, 12, 0, 0, 0, ZoneOffset.UTC)
+                }
+                fakeAddress2 -> throw IllegalStateException("GATT write failed")
+                else -> ZonedDateTime.of(2026, 5, 13, 12, 0, 0, 0, ZoneOffset.UTC)
+            }
+        }
+        val vm = MainViewModel(ble, repo, mainDispatcher = base, ioDispatcher = base)
+        advanceUntilIdle()
+
+        vm.syncAllWatches()
+        advanceUntilIdle()
+
+        assertEquals(SyncState.BatchSynced(1, 3, 2), vm.uiState.value.syncState)
+        assertEquals(watches.map { it.address }, ble.syncCalls)
+        assertEquals("2026-05-13T12:00:00Z", vm.uiState.value.savedWatches.last().lastSyncedIso)
+        vm.clearForTest()
+    }
+
+    @Test
+    fun syncAllSkipsPendingAndUnmatchedWatches() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val watches = listOf(
+            SavedWatch(fakeAddress1, "Safe", "kospet_tank_t2"),
+            SavedWatch(fakeAddress2, "Pending", "pending_watch"),
+            SavedWatch("AA:BB:CC:DD:EE:03", "Mystery", null),
+        )
+        val repo = FakeWatchRepository(watches)
+        val ble = FakeBleClient()
+        val vm = MainViewModel(
+            ble,
+            repo,
+            mainDispatcher = base,
+            ioDispatcher = base,
+            driverLookup = { id ->
+                if (id == "pending_watch") PendingDriver() else DriverRegistry.findById(id)
+            },
+        )
+        advanceUntilIdle()
+
+        vm.syncAllWatches()
+        advanceUntilIdle()
+
+        assertEquals(SyncState.BatchSynced(1, 1, 0, skipped = 2), vm.uiState.value.syncState)
+        assertEquals("Synced 1/1 (2 skipped)", vm.uiState.value.syncState.message)
+        assertEquals(listOf(fakeAddress1), ble.syncCalls)
+        vm.clearForTest()
+    }
+
+    @Test
+    fun syncAllWaitsForInitialSavedWatchLoad() = runTest {
+        val main = StandardTestDispatcher(testScheduler)
+        val io = StandardTestDispatcher()
+        val watch = SavedWatch(fakeAddress1, "TANK T2", "kospet_tank_t2")
+        val repo = FakeWatchRepository(listOf(watch))
+        val ble = FakeBleClient()
+        val vm = MainViewModel(ble, repo, mainDispatcher = main, ioDispatcher = io)
+        runCurrent()
+
+        vm.syncAllWatches()
+        runCurrent()
+        assertTrue(ble.syncCalls.isEmpty())
+
+        io.scheduler.advanceUntilIdle()
+        advanceUntilIdle()
+        io.scheduler.advanceUntilIdle()
+        advanceUntilIdle()
+        assertEquals(listOf(fakeAddress1), ble.syncCalls)
+        assertEquals(SyncState.BatchSynced(1, 1, 0), vm.uiState.value.syncState)
+        assertEquals("2026-05-13T12:00:00Z", vm.uiState.value.savedWatches.first().lastSyncedIso)
+        vm.clearForTest()
+    }
+
+    @Test
+    fun syncAllErrorsWhenBluetoothOffOrNoWatchIsSyncable() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val repo = FakeWatchRepository(
+            listOf(
+                SavedWatch(fakeAddress1, "Pending", "pending_watch"),
+                SavedWatch(fakeAddress2, "Mystery", null),
+            ),
+        )
+        val ble = FakeBleClient()
+        val vm = MainViewModel(
+            ble,
+            repo,
+            mainDispatcher = base,
+            ioDispatcher = base,
+            driverLookup = { if (it == "pending_watch") PendingDriver() else DriverRegistry.findById(it) },
+        )
+        advanceUntilIdle()
+
+        ble.bluetoothReady = false
+        vm.syncAllWatches()
+        assertEquals(SyncState.Error("Enable Bluetooth first"), vm.uiState.value.syncState)
+        ble.bluetoothReady = true
+        vm.syncAllWatches()
+        advanceUntilIdle()
+        assertEquals(SyncState.Error("No syncable saved watches"), vm.uiState.value.syncState)
+        assertTrue(ble.syncCalls.isEmpty())
+        vm.clearForTest()
+    }
+
+    @Test
     fun inFlightBleOperationBlocksConcurrentStartAndCancelsOnlyOnCleared() = runTest {
         val base = StandardTestDispatcher(testScheduler)
         val watch = SavedWatch(fakeAddress1, "Swiss DOM 3", "sm_fit_dom3")
@@ -433,13 +627,13 @@ class MainViewModelTest {
         vm.syncWatch(watch)
         runCurrent()
         assertTrue(entered.isCompleted)
-        assertEquals(SyncState.Connecting("Swiss DOM 3"), vm.uiState.value.syncState)
+        assertEquals(SyncState.Syncing("Swiss DOM 3"), vm.uiState.value.syncState)
 
         // Concurrent scan attempt while sync is active must be ignored without clobbering state.
         vm.startScan()
         runCurrent()
         assertEquals(0, scanCalls)
-        assertEquals(SyncState.Connecting("Swiss DOM 3"), vm.uiState.value.syncState)
+        assertEquals(SyncState.Syncing("Swiss DOM 3"), vm.uiState.value.syncState)
 
         // ViewModel.onCleared() cancels the active BLE job cleanly.
         vm.clearForTest()

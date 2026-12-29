@@ -78,8 +78,53 @@ sealed class SyncState(val message: String) {
     data object Idle : SyncState("Idle")
     data object Scanning : SyncState("Scanning...")
     data class Connecting(val target: String) : SyncState("Connecting to $target...")
+    data class Syncing(
+        val target: String,
+        val stage: SyncStage = SyncStage.CONNECTING,
+        val batchIndex: Int? = null,
+        val batchTotal: Int? = null,
+    ) : SyncState(
+        if (batchIndex != null && batchTotal != null) {
+            "Syncing $batchIndex/$batchTotal: $target - ${stage.label}"
+        } else {
+            "$target: ${stage.label}"
+        },
+    )
     data class Synced(val target: String, val timestampIso: String) : SyncState("Synced $target")
+    data class BatchSynced(
+        val succeeded: Int,
+        val total: Int,
+        val failed: Int,
+        val skipped: Int = 0,
+    ) : SyncState(formatBatchSyncedMessage(succeeded, total, failed, skipped))
     data class Inspected(val target: String) : SyncState("Inspected $target")
     data class Info(val text: String) : SyncState(text)
     data class Error(val reason: String) : SyncState("Error: $reason")
+
+    val isBusy: Boolean
+        get() = this is Scanning || this is Connecting || this is Syncing
+}
+
+enum class SyncStage(val label: String) {
+    CONNECTING("Connecting"),
+    ENABLING_NOTIFICATIONS("Enabling notifications"),
+    CONFIRM_PAIRING("Confirm pairing on watch"),
+    WRITING_TIME("Writing time"),
+}
+
+private fun formatBatchSyncedMessage(
+    succeeded: Int,
+    total: Int,
+    failed: Int,
+    skipped: Int,
+): String {
+    val details = buildList {
+        if (failed > 0) add("$failed failed")
+        if (skipped > 0) add("$skipped skipped")
+    }
+    return if (details.isEmpty()) {
+        "Synced $succeeded/$total"
+    } else {
+        "Synced $succeeded/$total (${details.joinToString(", ")})"
+    }
 }
