@@ -43,6 +43,18 @@ class WatchStore(context: Context) {
         return updated
     }
 
+    fun updateStalenessReminder(address: String, days: Int?): List<SavedWatch> {
+        val updated = applyStalenessReminderUpdate(loadWatches(), address, days)
+        saveWatches(updated)
+        return updated
+    }
+
+    fun updateCompanionPresence(address: String, enabled: Boolean): List<SavedWatch> {
+        val updated = applyCompanionPresenceUpdate(loadWatches(), address, enabled)
+        saveWatches(updated)
+        return updated
+    }
+
     fun updateTimePolicy(
         address: String,
         timeZoneId: String?,
@@ -68,6 +80,8 @@ class WatchStore(context: Context) {
                 name = mergedName,
                 driverId = incoming.driverId ?: existing.driverId,
                 lastSyncedIso = incoming.lastSyncedIso ?: existing.lastSyncedIso,
+                stalenessReminderDays = incoming.stalenessReminderDays ?: existing.stalenessReminderDays,
+                companionPresenceEnabled = incoming.companionPresenceEnabled || existing.companionPresenceEnabled,
                 timeZoneId = incoming.timeZoneId ?: existing.timeZoneId,
                 offsetSeconds = if (incoming.offsetSeconds == 0) existing.offsetSeconds else incoming.offsetSeconds,
                 driftHistory = incoming.driftHistory.ifEmpty { existing.driftHistory }.takeLast(MAX_DRIFT_SAMPLES),
@@ -124,6 +138,9 @@ class WatchStore(context: Context) {
             val name = (fields["name"] as? String)?.takeIf { it.isNotBlank() } ?: "(unnamed)"
             val driverId = (fields["driverId"] as? String)?.takeIf { it.isNotBlank() }
             val lastSyncedIso = (fields["lastSyncedIso"] as? String)?.takeIf { it.isNotBlank() }
+            val stalenessReminderDays = (fields["stalenessReminderDays"] as? Number)?.toInt()
+                ?.takeIf { it > 0 }
+            val companionPresenceEnabled = fields["companionPresenceEnabled"] as? Boolean ?: false
             val timeZoneId = (fields["timeZoneId"] as? String)?.takeIf { it.isNotBlank() }
             val offsetSeconds = (fields["offsetSeconds"] as? Number)?.toInt() ?: 0
             val rawHistory = fields["driftHistory"] as? List<*>
@@ -147,29 +164,38 @@ class WatchStore(context: Context) {
                 name = name,
                 driverId = driverId,
                 lastSyncedIso = lastSyncedIso,
+                stalenessReminderDays = stalenessReminderDays,
+                companionPresenceEnabled = companionPresenceEnabled,
                 timeZoneId = timeZoneId,
                 offsetSeconds = offsetSeconds,
                 driftHistory = driftHistory,
             )
         }
 
-        internal fun encodeWatchRecord(watch: SavedWatch): Map<String, Any> = mapOf(
-            "address" to watch.address,
-            "name" to watch.name,
-            "driverId" to watch.driverId.orEmpty(),
-            "lastSyncedIso" to watch.lastSyncedIso.orEmpty(),
-            "timeZoneId" to watch.timeZoneId.orEmpty(),
-            "offsetSeconds" to watch.offsetSeconds,
-            "driftHistory" to watch.driftHistory.takeLast(MAX_DRIFT_SAMPLES).map { sample ->
-                buildMap<String, Any> {
-                    put("timestampIso", sample.timestampIso)
-                    put("driftSeconds", sample.driftSeconds)
-                    sample.elapsedSinceLastSyncSeconds?.takeIf { it > 0L }?.let {
-                        put("elapsedSinceLastSyncSeconds", it)
+        internal fun encodeWatchRecord(watch: SavedWatch): Map<String, Any> = buildMap {
+            put("address", watch.address)
+            put("name", watch.name)
+            put("driverId", watch.driverId.orEmpty())
+            put("lastSyncedIso", watch.lastSyncedIso.orEmpty())
+            watch.stalenessReminderDays?.takeIf { it > 0 }?.let {
+                put("stalenessReminderDays", it)
+            }
+            put("companionPresenceEnabled", watch.companionPresenceEnabled)
+            put("timeZoneId", watch.timeZoneId.orEmpty())
+            put("offsetSeconds", watch.offsetSeconds)
+            put(
+                "driftHistory",
+                watch.driftHistory.takeLast(MAX_DRIFT_SAMPLES).map { sample ->
+                    buildMap<String, Any> {
+                        put("timestampIso", sample.timestampIso)
+                        put("driftSeconds", sample.driftSeconds)
+                        sample.elapsedSinceLastSyncSeconds?.takeIf { it > 0L }?.let {
+                            put("elapsedSinceLastSyncSeconds", it)
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
 
         internal fun parseWatches(raw: String): List<SavedWatch> = runCatching {
             val arr = JSONArray(raw)
@@ -202,6 +228,14 @@ class WatchStore(context: Context) {
                                 "name" to obj.optString("name", "(unnamed)"),
                                 "driverId" to obj.optString("driverId"),
                                 "lastSyncedIso" to obj.optString("lastSyncedIso"),
+                                "stalenessReminderDays" to if (obj.has("stalenessReminderDays") &&
+                                    !obj.isNull("stalenessReminderDays")
+                                ) {
+                                    obj.optInt("stalenessReminderDays")
+                                } else {
+                                    null
+                                },
+                                "companionPresenceEnabled" to obj.optBoolean("companionPresenceEnabled", false),
                                 "timeZoneId" to obj.optString("timeZoneId"),
                                 "offsetSeconds" to obj.optInt("offsetSeconds", 0),
                                 "driftHistory" to historyList,
@@ -222,6 +256,10 @@ class WatchStore(context: Context) {
                     .put("name", record["name"])
                     .put("driverId", record["driverId"])
                     .put("lastSyncedIso", record["lastSyncedIso"])
+                    .put("companionPresenceEnabled", record["companionPresenceEnabled"])
+                    .apply {
+                        record["stalenessReminderDays"]?.let { put("stalenessReminderDays", it) }
+                    }
                     .put("timeZoneId", record["timeZoneId"])
                     .put("offsetSeconds", record["offsetSeconds"])
                     .put(

@@ -27,6 +27,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -96,6 +97,24 @@ class MainViewModelTest {
             for (i in watches.indices) {
                 if (watches[i].address.equals(address, ignoreCase = true)) {
                     watches[i] = watches[i].copy(lastSyncedIso = timestampIso)
+                }
+            }
+            return watches.toList()
+        }
+
+        override fun updateStalenessReminder(address: String, days: Int?): List<SavedWatch> {
+            for (i in watches.indices) {
+                if (watches[i].address.equals(address, ignoreCase = true)) {
+                    watches[i] = watches[i].copy(stalenessReminderDays = days)
+                }
+            }
+            return watches.toList()
+        }
+
+        override fun updateCompanionPresence(address: String, enabled: Boolean): List<SavedWatch> {
+            for (i in watches.indices) {
+                if (watches[i].address.equals(address, ignoreCase = true)) {
+                    watches[i] = watches[i].copy(companionPresenceEnabled = enabled)
                 }
             }
             return watches.toList()
@@ -234,6 +253,15 @@ class MainViewModelTest {
         override fun setReferenceTimeInfoEnabled(enabled: Boolean) {
             referenceInfoChanges += enabled
             status.value = status.value.copy(referenceTimeInfoEnabled = enabled)
+        }
+    }
+
+    private class FakeSyncAutomationSettings(
+        var enabled: Boolean = false,
+    ) : SyncAutomationSettings {
+        override fun isTimezoneAlertsEnabled(): Boolean = enabled
+        override fun setTimezoneAlertsEnabled(enabled: Boolean) {
+            this.enabled = enabled
         }
     }
 
@@ -764,6 +792,40 @@ class MainViewModelTest {
 
         vm.clearForTest()
         assertEquals(1, ctsServer.stops)
+    }
+
+    @Test
+    fun automationSettingsAndPerWatchPreferencesFlowThroughTheViewModel() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val watch = SavedWatch(fakeAddress1, "TANK T2", "kospet_tank_t2")
+        val repository = FakeWatchRepository(listOf(watch))
+        val settings = FakeSyncAutomationSettings(enabled = true)
+        val vm = MainViewModel(
+            bleClient = FakeBleClient(),
+            watchRepository = repository,
+            mainDispatcher = base,
+            ioDispatcher = base,
+            automationSettings = settings,
+        )
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.timezoneAlertsEnabled)
+
+        vm.setTimezoneAlertsEnabled(false)
+        vm.updateStalenessReminder(watch, 7)
+        vm.updateCompanionPresence(watch, true)
+        advanceUntilIdle()
+
+        assertFalse(settings.enabled)
+        assertFalse(vm.uiState.value.timezoneAlertsEnabled)
+        assertEquals(7, vm.uiState.value.savedWatches.single().stalenessReminderDays)
+        assertTrue(vm.uiState.value.savedWatches.single().companionPresenceEnabled)
+
+        vm.updateStalenessReminder(watch, null)
+        vm.updateCompanionPresence(watch, false)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.savedWatches.single().stalenessReminderDays)
+        assertFalse(vm.uiState.value.savedWatches.single().companionPresenceEnabled)
+        vm.clearForTest()
     }
 
     @Test

@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -13,6 +14,7 @@ import android.service.quicksettings.TileService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.IntentSenderRequest
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -25,12 +27,45 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import io.github.lilbordyyy.watchtimesync.ui.MainScreen
+import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 
 class MainActivity : ComponentActivity() {
     private lateinit var viewModel: MainViewModel
     private var hasPermissions by mutableStateOf(false)
     private var pendingSyncAll = false
     private var pendingCtsServerStart = false
+    private var pendingCompanionWatchAddress: String? = null
+
+    private val companionAssociationLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val address = pendingCompanionWatchAddress
+        pendingCompanionWatchAddress = null
+        if (address == null) return@registerForActivityResult
+        val watch = viewModel.uiState.value.savedWatches.firstOrNull {
+            it.address.equals(address, ignoreCase = true)
+        } ?: return@registerForActivityResult
+        if (result.resultCode == RESULT_OK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                CompanionDeviceHelper.startObserving(this, watch.address)
+            } catch (exception: SecurityException) {
+                viewModel.updateCompanionPresence(watch, false)
+                viewModel.notifyAutomationError(exception.message ?: "Could not observe this watch")
+            } catch (exception: IllegalArgumentException) {
+                viewModel.updateCompanionPresence(watch, false)
+                viewModel.notifyAutomationError(exception.message ?: "Watch association was not found")
+            } catch (exception: IllegalStateException) {
+                viewModel.updateCompanionPresence(watch, false)
+                viewModel.notifyAutomationError(exception.message ?: "Companion presence is unavailable")
+            }
+        } else {
+            viewModel.updateCompanionPresence(watch, false)
+        }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {}
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -60,6 +95,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         pendingSyncAll = savedInstanceState?.getBoolean(STATE_PENDING_SYNC_ALL) ?: false
         pendingCtsServerStart = savedInstanceState?.getBoolean(STATE_PENDING_CTS_SERVER_START) ?: false
+        pendingCompanionWatchAddress = savedInstanceState?.getString(STATE_PENDING_COMPANION_ADDRESS)
         viewModel = ViewModelProvider(
             this,
             MainViewModel.Factory(applicationContext),
@@ -70,6 +106,7 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsState()
             LaunchedEffect(uiState.savedWatches) {
                 requestTileUpdate()
+                TimeChangeSyncReceiver.requestWidgetUpdate(this@MainActivity)
             }
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = colors) {
@@ -77,6 +114,9 @@ class MainActivity : ComponentActivity() {
                     hasPermissions = hasPermissions,
                     syncState = uiState.syncState,
                     savedWatches = uiState.savedWatches,
+                    timezoneAlertsEnabled = uiState.timezoneAlertsEnabled,
+                    companionPresenceAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        CompanionDeviceHelper.isSupported(this@MainActivity),
                     scanResults = uiState.scanResults,
                     inspectionReport = uiState.inspectionReport,
                     ctsServerStatus = uiState.ctsServerStatus,
@@ -86,7 +126,34 @@ class MainActivity : ComponentActivity() {
                     onSaveDevice = { item -> viewModel.saveDevice(item) },
                     onSyncWatch = { watch -> viewModel.syncWatch(watch) },
                     onInspectWatch = { watch -> viewModel.inspectWatch(watch) },
-                    onRemoveWatch = { watch -> viewModel.removeWatch(watch) },
+                    onRemoveWatch = { watch ->
+                        SyncTriggerStore(this).removeStalenessReminder(watch.address)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            try {
+                                CompanionDeviceHelper.stopObserving(this, watch.address)
+                            } catch (exception: SecurityException) {
+                                viewModel.notifyAutomationError(
+                                    exception.message ?: "Could not remove companion association",
+                                )
+                            } catch (exception: IllegalArgumentException) {
+                                viewModel.notifyAutomationError(exception.message ?: "Could not remove companion association")
+                            } catch (exception: IllegalStateException) {
+                                viewModel.notifyAutomationError(exception.message ?: "Could not remove companion association")
+                            }
+                        }
+                        viewModel.removeWatch(watch)
+                    },
+                    onTimezoneAlertsChanged = { enabled ->
+                        viewModel.setTimezoneAlertsEnabled(enabled)
+                        if (enabled) requestNotificationPermissionIfNeeded()
+                    },
+                    onStalenessReminderChanged = { watch, days ->
+                        viewModel.updateStalenessReminder(watch, days)
+                        if (days != null) requestNotificationPermissionIfNeeded()
+                    },
+                    onCompanionPresenceChanged = { watch, enabled ->
+                        changeCompanionPresence(watch, enabled)
+                    },
                     onCopyReport = { reportText -> copyToClipboard(reportText) },
                     onDismissReport = { viewModel.dismissInspectionReport() },
                     onStartCtsServer = { requestCtsServerStart() },
@@ -132,7 +199,16 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(STATE_PENDING_SYNC_ALL, pendingSyncAll)
         outState.putBoolean(STATE_PENDING_CTS_SERVER_START, pendingCtsServerStart)
+        outState.putString(STATE_PENDING_COMPANION_ADDRESS, pendingCompanionWatchAddress)
         super.onSaveInstanceState(outState)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasPermission(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun requiredPermissions(): Array<String> {
@@ -207,6 +283,57 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun changeCompanionPresence(watch: SavedWatch, enabled: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        viewModel.updateCompanionPresence(watch, enabled)
+        if (!enabled) {
+            try {
+                CompanionDeviceHelper.stopObserving(this, watch.address)
+            } catch (exception: SecurityException) {
+                viewModel.notifyAutomationError(
+                    exception.message ?: "Could not stop companion presence observation",
+                )
+            } catch (exception: IllegalArgumentException) {
+                viewModel.notifyAutomationError(
+                    exception.message ?: "Could not stop companion presence observation",
+                )
+            } catch (exception: IllegalStateException) {
+                viewModel.notifyAutomationError(
+                    exception.message ?: "Could not stop companion presence observation",
+                )
+            }
+            return
+        }
+        if (!hasPermissions) {
+            viewModel.updateCompanionPresence(watch, false)
+            viewModel.notifyAutomationError("Grant Bluetooth permissions before associating a watch")
+            return
+        }
+        pendingCompanionWatchAddress = watch.address
+        try {
+            CompanionDeviceHelper.associate(
+                activity = this,
+                watch = watch,
+                onChooserIntent = ::launchCompanionChooser,
+                onAssociationFailure = { message ->
+                    pendingCompanionWatchAddress = null
+                    viewModel.updateCompanionPresence(watch, false)
+                    viewModel.notifyAutomationError(message)
+                },
+            )
+        } catch (exception: SecurityException) {
+            pendingCompanionWatchAddress = null
+            viewModel.updateCompanionPresence(watch, false)
+            viewModel.notifyAutomationError(exception.message ?: "Companion association was denied")
+        }
+    }
+
+    private fun launchCompanionChooser(sender: IntentSender) {
+        runOnUiThread {
+            companionAssociationLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }
+    }
+
     private fun copyToClipboard(text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         clipboard.setPrimaryClip(ClipData.newPlainText("GATT Report", text))
@@ -217,6 +344,7 @@ class MainActivity : ComponentActivity() {
         const val ACTION_SYNC_ALL = "io.github.lilbordyyy.watchtimesync.action.SYNC_ALL"
         private const val STATE_PENDING_SYNC_ALL = "pending_sync_all"
         private const val STATE_PENDING_CTS_SERVER_START = "pending_cts_server_start"
+        private const val STATE_PENDING_COMPANION_ADDRESS = "pending_companion_address"
 
         fun isSyncAllAction(action: String?): Boolean = action == ACTION_SYNC_ALL
 

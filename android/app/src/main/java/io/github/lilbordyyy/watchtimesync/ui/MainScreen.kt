@@ -42,16 +42,20 @@ import io.github.lilbordyyy.watchtimesync.ble.SyncState
 import io.github.lilbordyyy.watchtimesync.estimateDriftRateSecondsPerDay
 import io.github.lilbordyyy.watchtimesync.formatDrift
 import io.github.lilbordyyy.watchtimesync.formatOffsetInput
+import io.github.lilbordyyy.watchtimesync.formatRelativeSyncAge
 import io.github.lilbordyyy.watchtimesync.formatTimePolicySummary
 import io.github.lilbordyyy.watchtimesync.parseOffsetSecondsInput
 import io.github.lilbordyyy.watchtimesync.validateTimeZoneId
 import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
+import java.time.Instant
 
 @Composable
 fun MainScreen(
     hasPermissions: Boolean,
     syncState: SyncState,
     savedWatches: List<SavedWatch>,
+    timezoneAlertsEnabled: Boolean,
+    companionPresenceAvailable: Boolean,
     scanResults: List<ScanResultItem>,
     inspectionReport: GattInspectionReport?,
     ctsServerStatus: CtsServerStatus,
@@ -62,6 +66,9 @@ fun MainScreen(
     onSyncWatch: (SavedWatch) -> Unit,
     onInspectWatch: (SavedWatch) -> Unit,
     onRemoveWatch: (SavedWatch) -> Unit,
+    onTimezoneAlertsChanged: (Boolean) -> Unit,
+    onStalenessReminderChanged: (SavedWatch, Int?) -> Unit,
+    onCompanionPresenceChanged: (SavedWatch, Boolean) -> Unit,
     onCopyReport: (String) -> Unit,
     onDismissReport: () -> Unit,
     onStartCtsServer: () -> Unit,
@@ -71,6 +78,7 @@ fun MainScreen(
     onSetCtsReferenceTimeInfoEnabled: (Boolean) -> Unit,
 ) {
     var ctsServerExpanded by rememberSaveable { mutableStateOf(false) }
+    var automationExpanded by rememberSaveable { mutableStateOf(false) }
     var editingWatch by remember { mutableStateOf<SavedWatch?>(null) }
     val isBusy = syncState.isBusy
     val syncableWatchCount = savedWatches.count { watch ->
@@ -236,6 +244,108 @@ fun MainScreen(
             }
 
             item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Sync Automation and Reminders",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { automationExpanded = !automationExpanded }) {
+                                Text(
+                                    text = if (automationExpanded) "Hide" else "Show",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        if (automationExpanded) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Time zone and clock change alerts",
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                )
+                                Switch(
+                                    checked = timezoneAlertsEnabled,
+                                    onCheckedChange = onTimezoneAlertsChanged,
+                                )
+                            }
+                            Text(
+                                text = "Remind me when a saved watch has not synced for:",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            savedWatches.forEach { watch ->
+                                val canSyncWatch =
+                                    watch.driverId?.let { DriverRegistry.findById(it)?.canWriteSafely() } == true
+                                val reminderDaysText = watch.stalenessReminderDays?.let { "$it days" } ?: "Off"
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(text = watch.name, style = MaterialTheme.typography.labelLarge)
+                                    Text(
+                                        text = "Current: $reminderDaysText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        listOf(null, 7, 14, 30).forEach { days ->
+                                            TextButton(
+                                                onClick = { onStalenessReminderChanged(watch, days) },
+                                            ) {
+                                                Text(
+                                                    text = when (days) {
+                                                        null -> "Off"
+                                                        else -> "${days}d"
+                                                    },
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (companionPresenceAvailable) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "Companion presence auto-sync",
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                            Switch(
+                                                checked = watch.companionPresenceEnabled,
+                                                enabled = companionPresenceAvailable && hasPermissions && canSyncWatch,
+                                                onCheckedChange = { enabled ->
+                                                    onCompanionPresenceChanged(watch, enabled)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -306,13 +416,13 @@ fun MainScreen(
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            if (watch.lastSyncedIso != null) {
-                                Text(
-                                    text = "Last synced: ${watch.lastSyncedIso}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                text = "Last synced: ${
+                                    formatRelativeSyncAge(watch.lastSyncedIso, Instant.now().epochSecond)
+                                }",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             Text(
                                 text = formatTimePolicySummary(watch.timeZoneId, watch.offsetSeconds),
                                 style = MaterialTheme.typography.bodySmall,

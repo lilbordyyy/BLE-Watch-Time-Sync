@@ -63,6 +63,8 @@ data class SavedWatch(
     val name: String,
     val driverId: String?,
     val lastSyncedIso: String? = null,
+    val stalenessReminderDays: Int? = null,
+    val companionPresenceEnabled: Boolean = false,
     val timeZoneId: String? = null,
     val offsetSeconds: Int = 0,
     val driftHistory: List<WatchDriftSample> = emptyList(),

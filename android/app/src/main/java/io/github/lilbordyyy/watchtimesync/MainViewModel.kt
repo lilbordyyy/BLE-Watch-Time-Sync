@@ -42,6 +42,7 @@ data class MainUiState(
     val scanResults: List<ScanResultItem> = emptyList(),
     val inspectionReport: GattInspectionReport? = null,
     val ctsServerStatus: CtsServerStatus = CtsServerStatus(),
+    val timezoneAlertsEnabled: Boolean = false,
 )
 
 internal interface WatchBleClient {
@@ -69,10 +70,22 @@ internal interface WatchRepository {
     fun upsertWatch(watch: SavedWatch): List<SavedWatch>
     fun removeWatch(address: String): List<SavedWatch>
     fun markSynced(address: String, timestampIso: String): List<SavedWatch>
+    fun updateStalenessReminder(address: String, days: Int?): List<SavedWatch>
+    fun updateCompanionPresence(address: String, enabled: Boolean): List<SavedWatch>
     fun updateTimePolicy(address: String, timeZoneId: String?, offsetSeconds: Int): List<SavedWatch> =
         loadWatches()
     fun recordDriftSample(address: String, sample: WatchDriftSample): List<SavedWatch> =
         loadWatches()
+}
+
+interface SyncAutomationSettings {
+    fun isTimezoneAlertsEnabled(): Boolean
+    fun setTimezoneAlertsEnabled(enabled: Boolean)
+}
+
+private object NoopSyncAutomationSettings : SyncAutomationSettings {
+    override fun isTimezoneAlertsEnabled(): Boolean = false
+    override fun setTimezoneAlertsEnabled(enabled: Boolean) = Unit
 }
 
 private class BleManagerClient(private val bleManager: BleManager) : WatchBleClient {
@@ -122,6 +135,12 @@ private class WatchStoreRepository(private val watchStore: WatchStore) : WatchRe
     override fun markSynced(address: String, timestampIso: String): List<SavedWatch> =
         watchStore.markSynced(address, timestampIso)
 
+    override fun updateStalenessReminder(address: String, days: Int?): List<SavedWatch> =
+        watchStore.updateStalenessReminder(address, days)
+
+    override fun updateCompanionPresence(address: String, enabled: Boolean): List<SavedWatch> =
+        watchStore.updateCompanionPresence(address, enabled)
+
     override fun updateTimePolicy(
         address: String,
         timeZoneId: String?,
@@ -153,6 +172,7 @@ class MainViewModel internal constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val driverLookup: (String) -> WatchDriver? = DriverRegistry::findById,
     private val ctsServerController: CtsServerController = NoopCtsServerController,
+    private val automationSettings: SyncAutomationSettings = NoopSyncAutomationSettings,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val storeMutex = Mutex()
@@ -163,6 +183,7 @@ class MainViewModel internal constructor(
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
+        _uiState.update { it.copy(timezoneAlertsEnabled = automationSettings.isTimezoneAlertsEnabled()) }
         scope.launch {
             ctsServerController.status.collect { status ->
                 _uiState.update { it.copy(ctsServerStatus = status) }
@@ -408,6 +429,35 @@ class MainViewModel internal constructor(
         }
     }
 
+    fun setTimezoneAlertsEnabled(enabled: Boolean) {
+        scope.launch {
+            withContext(ioDispatcher) {
+                automationSettings.setTimezoneAlertsEnabled(enabled)
+            }
+            _uiState.update { it.copy(timezoneAlertsEnabled = enabled) }
+        }
+    }
+
+    fun updateStalenessReminder(watch: SavedWatch, days: Int?) {
+        scope.launch {
+            runStoreUpdate {
+                watchRepository.updateStalenessReminder(watch.address, days)
+            }
+        }
+    }
+
+    fun updateCompanionPresence(watch: SavedWatch, enabled: Boolean) {
+        scope.launch {
+            runStoreUpdate {
+                watchRepository.updateCompanionPresence(watch.address, enabled)
+            }
+        }
+    }
+
+    fun notifyAutomationError(message: String) {
+        _uiState.update { it.copy(syncState = SyncState.Error(message)) }
+    }
+
     fun notifyReportCopied() {
         _uiState.update { it.copy(syncState = SyncState.Info("Copied GATT report")) }
     }
@@ -502,6 +552,7 @@ class MainViewModel internal constructor(
                     bleClient = BleManagerClient(BleManager(context)),
                     watchRepository = WatchStoreRepository(WatchStore(context)),
                     ctsServerController = CtsGattServerManager(context),
+                    automationSettings = SyncTriggerStore(context),
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

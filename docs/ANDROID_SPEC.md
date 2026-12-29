@@ -19,6 +19,9 @@ Offline Android app for BLE watch time sync and GATT inspection. No vendor cloud
 - `BLUETOOTH_SCAN` (`usesPermissionFlags="neverForLocation"`)
 - `BLUETOOTH_CONNECT`
 - `BLUETOOTH_ADVERTISE` is requested only when the user starts optional CTS advertising.
+- `POST_NOTIFICATIONS` is requested when the user enables time-change alerts on Android 13+.
+- Companion presence sync requires the user to opt in and complete Android's Companion Device Manager association on Android 12+.
+- `REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE` is used for native companion-device presence events.
 - Explicitly NO `android.permission.INTERNET` (enforced in CI)
 
 ## Pluggable Driver Contract (`WatchDriver`)
@@ -54,6 +57,14 @@ Live time-sync writes are allowed for `VERIFIED`, `PUBLIC_SPEC`, and `INFERRED` 
 - Sync All is available in the app, from a Quick Settings tile, and as a launcher shortcut. The tile opens the foreground activity; it does not run BLE work in the background.
 - GATT Inspector formats a shareable report with the device MAC address redacted by default (`REDACTED`), listing service UUIDs, characteristic UUIDs, properties, descriptors, and whether `0x1805` (CTS) or `0x180F` (Battery) is present.
 - The optional foreground-only CTS Time Server exposes `0x1805` (`0x2A2B` Current Time and `0x2A0F` Local Time Information). A toggle can also expose Reference Time Information (`0x2A14`, four-byte Bluetooth SIG value). Watches can subscribe to time notifications, and the app can push time while the server is active. The server stops when the app leaves the foreground; it does not use a background service or WorkManager.
+
+## Sync Automation and Reminders
+
+- Optional time-change alerts observe Android's time-zone and clock-change broadcasts. Zone ID, UTC offset, and daylight-saving changes are checked locally and notifications use a cooldown. Tapping the notification opens `Sync All`.
+- Users can set a 7-, 14-, or 30-day staleness reminder for each saved watch. The reminder has its own cooldown.
+- The native Home Screen widget shows sync ages for up to three saved watches. Its `Sync All` button is enabled when at least one saved watch has a safe, supported driver. Android controls its six-hour refresh interval; saving or syncing a watch also requests an immediate refresh.
+- On Android 12+, a user can opt in to associate a watch with Companion Device Manager. The system reports its presence without a polling loop. A presence event syncs only an opted-in watch with a safely writable driver and Bluetooth Connect permission, while Bluetooth is enabled. A time-zone change since that watch's last sync bypasses the normal 12-hour presence cooldown.
+- These features use platform APIs and the existing AndroidX Core dependency. The app remains offline: no `INTERNET` permission, cloud calls, WorkManager, or polling daemon.
 
 ## Python CLI Time Policy
 
