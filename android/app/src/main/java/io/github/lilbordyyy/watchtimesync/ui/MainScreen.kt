@@ -79,7 +79,10 @@ fun MainScreen(
 ) {
     var ctsServerExpanded by rememberSaveable { mutableStateOf(false) }
     var automationExpanded by rememberSaveable { mutableStateOf(false) }
-    var editingWatch by remember { mutableStateOf<SavedWatch?>(null) }
+    var editingWatchAddress by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingWatch = editingWatchAddress?.let { address ->
+        savedWatches.firstOrNull { it.address.equals(address, ignoreCase = true) }
+    }
     val isBusy = syncState.isBusy
     val syncableWatchCount = savedWatches.count { watch ->
         watch.driverId?.let { DriverRegistry.findById(it)?.canWriteSafely() } == true
@@ -274,7 +277,7 @@ fun MainScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Time zone and clock change alerts",
+                                    text = "Time zone and daylight-saving alerts",
                                     modifier = Modifier.weight(1f),
                                     maxLines = 2,
                                 )
@@ -283,6 +286,11 @@ fun MainScreen(
                                     onCheckedChange = onTimezoneAlertsChanged,
                                 )
                             }
+                            Text(
+                                text = "Periodic background checks run via the Home Screen widget (~6h), plus time-change and app-open checks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             Text(
                                 text = "Remind me when a saved watch has not synced for:",
                                 style = MaterialTheme.typography.bodySmall,
@@ -446,7 +454,7 @@ fun MainScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 OutlinedButton(
-                                    onClick = { editingWatch = watch },
+                                    onClick = { editingWatchAddress = watch.address },
                                     enabled = !isBusy,
                                 ) {
                                     Text("Edit Policy", maxLines = 1, softWrap = false)
@@ -570,10 +578,10 @@ fun MainScreen(
     editingWatch?.let { watch ->
         TimePolicyDialog(
             watch = watch,
-            onDismiss = { editingWatch = null },
+            onDismiss = { editingWatchAddress = null },
             onSave = { zoneId, offsetSeconds ->
                 onUpdateWatchTimePolicy(watch, zoneId, offsetSeconds)
-                editingWatch = null
+                editingWatchAddress = null
             },
         )
     }

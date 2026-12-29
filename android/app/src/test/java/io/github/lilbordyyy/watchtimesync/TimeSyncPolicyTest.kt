@@ -1,5 +1,7 @@
 package io.github.lilbordyyy.watchtimesync
 
+import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
+import io.github.lilbordyyy.watchtimesync.driver.StandardCtsDriver
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -101,5 +103,70 @@ class TimeSyncPolicyTest {
             sleeper = { earlyNow = Instant.parse("2026-01-01T00:00:00.999Z") },
         )
         assertEquals(Instant.parse("2026-01-01T00:00:01Z"), earlyAligned)
+    }
+
+    @Test
+    fun syncWatchWithPolicyPersistsUnshiftedTimestampAcrossOffsetChanges() = runTest {
+        val driver = StandardCtsDriver()
+        val t1 = ZonedDateTime.parse("2026-05-10T10:00:00Z")
+        val t2 = ZonedDateTime.parse("2026-05-12T10:00:00Z")
+        var persistedTs: String? = null
+        var persistedSample: WatchDriftSample? = null
+        var sentTarget: ZonedDateTime? = null
+
+        val watchPlus60 = SavedWatch(
+            address = "AA:BB:CC:DD:EE:01",
+            name = "CTS Watch",
+            driverId = "cts",
+            lastSyncedIso = null,
+            timeZoneId = "UTC",
+            offsetSeconds = 3_600,
+        )
+        val firstResult = syncWatchWithPolicy(
+            watch = watchPlus60,
+            driver = driver,
+            nowProvider = { t1 },
+            runSync = { _, _, nowProv, tzId, offSec, onDrift ->
+                val actual = nowProv()
+                sentTarget = applyTimePolicy(actual, tzId, offSec)
+                onDrift(2.0)
+                actual
+            },
+            persistSync = { _, ts, sample ->
+                persistedTs = ts
+                persistedSample = sample
+            },
+        )
+        assertEquals(Instant.parse("2026-05-10T11:00:00Z"), sentTarget?.toInstant())
+        assertEquals("2026-05-10T10:00:00Z", firstResult.timestampIso)
+        assertEquals("2026-05-10T10:00:00Z", persistedTs)
+        assertEquals("2026-05-10T10:00:00Z", persistedSample?.timestampIso)
+        assertNull(persistedSample?.elapsedSinceLastSyncSeconds)
+
+        // Change offset from +60m to -30m; elapsed must stay exactly 48h (172800s).
+        val watchMinus30 = watchPlus60.copy(
+            lastSyncedIso = persistedTs,
+            offsetSeconds = -1_800,
+        )
+        val secondResult = syncWatchWithPolicy(
+            watch = watchMinus30,
+            driver = driver,
+            nowProvider = { t2 },
+            runSync = { _, _, nowProv, tzId, offSec, onDrift ->
+                val actual = nowProv()
+                sentTarget = applyTimePolicy(actual, tzId, offSec)
+                onDrift(4.0)
+                actual
+            },
+            persistSync = { _, ts, sample ->
+                persistedTs = ts
+                persistedSample = sample
+            },
+        )
+        assertEquals(Instant.parse("2026-05-12T09:30:00Z"), sentTarget?.toInstant())
+        assertEquals("2026-05-12T10:00:00Z", secondResult.timestampIso)
+        assertEquals("2026-05-12T10:00:00Z", persistedTs)
+        assertEquals("2026-05-12T10:00:00Z", persistedSample?.timestampIso)
+        assertEquals(172_800L, persistedSample?.elapsedSinceLastSyncSeconds)
     }
 }

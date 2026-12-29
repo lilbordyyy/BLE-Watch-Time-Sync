@@ -28,22 +28,35 @@ object CompanionDeviceHelper {
         watch: SavedWatch,
         onChooserIntent: (IntentSender) -> Unit,
         onAssociationFailure: (String) -> Unit,
+        onAssociationCreated: (AssociationInfo) -> Unit = {},
     ) {
         val manager = activity.getSystemService(CompanionDeviceManager::class.java)
         if (manager == null) {
             onAssociationFailure("Companion Device Manager is unavailable on this device")
             return
         }
+        val normalizedAddress = watch.address.uppercase()
         val filter = BluetoothLeDeviceFilter.Builder()
-            .setScanFilter(ScanFilter.Builder().setDeviceAddress(watch.address).build())
+            .setScanFilter(ScanFilter.Builder().setDeviceAddress(normalizedAddress).build())
             .build()
         val request = AssociationRequest.Builder()
             .addDeviceFilter(filter)
             .setSingleDevice(true)
             .build()
         val callback = object : Callback() {
+            @Deprecated("Used on API < 33")
             override fun onDeviceFound(chooserLauncher: IntentSender) {
                 onChooserIntent(chooserLauncher)
+            }
+
+            @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+            override fun onAssociationPending(intentSender: IntentSender) {
+                onChooserIntent(intentSender)
+            }
+
+            @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+            override fun onAssociationCreated(associationInfo: AssociationInfo) {
+                onAssociationCreated(associationInfo)
             }
 
             override fun onFailure(error: CharSequence?) {
@@ -61,7 +74,7 @@ object CompanionDeviceHelper {
     fun startObserving(context: Context, address: String) {
         val manager = context.getSystemService(CompanionDeviceManager::class.java)
             ?: throw IllegalStateException("Companion Device Manager is unavailable on this device")
-        manager.startObservingDevicePresence(address)
+        manager.startObservingDevicePresence(address.uppercase())
     }
 
     @SuppressLint("MissingPermission")
@@ -74,7 +87,7 @@ object CompanionDeviceHelper {
                 .filter { association -> association.matchesAddress(normalized) }
             if (matches.isNotEmpty()) {
                 try {
-                    manager.stopObservingDevicePresence(address)
+                    manager.stopObservingDevicePresence(normalized)
                 } finally {
                     matches.forEach { association -> manager.disassociate(association.id) }
                 }
@@ -83,7 +96,7 @@ object CompanionDeviceHelper {
             val isAssociated = manager.associations.any { it.equals(normalized, ignoreCase = true) }
             if (isAssociated) {
                 try {
-                    manager.stopObservingDevicePresence(address)
+                    manager.stopObservingDevicePresence(normalized)
                 } finally {
                     manager.disassociate(normalized)
                 }

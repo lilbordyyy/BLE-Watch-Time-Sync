@@ -32,9 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.time.Duration
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 
 data class MainUiState(
     val syncState: SyncState = SyncState.Idle,
@@ -60,6 +58,8 @@ internal interface WatchBleClient {
         address: String,
         driver: WatchDriver,
         nowProvider: () -> ZonedDateTime,
+        timeZoneId: String? = null,
+        offsetSeconds: Int = 0,
         onStage: (SyncStage) -> Unit,
         onDriftSample: (Double) -> Unit,
     ): ZonedDateTime = syncTime(address, driver, onStage)
@@ -69,7 +69,11 @@ internal interface WatchRepository {
     fun loadWatches(): List<SavedWatch>
     fun upsertWatch(watch: SavedWatch): List<SavedWatch>
     fun removeWatch(address: String): List<SavedWatch>
-    fun markSynced(address: String, timestampIso: String): List<SavedWatch>
+    fun markSynced(
+        address: String,
+        timestampIso: String,
+        driftSample: WatchDriftSample? = null,
+    ): List<SavedWatch>
     fun updateStalenessReminder(address: String, days: Int?): List<SavedWatch>
     fun updateCompanionPresence(address: String, enabled: Boolean): List<SavedWatch>
     fun updateTimePolicy(address: String, timeZoneId: String?, offsetSeconds: Int): List<SavedWatch> =
@@ -114,12 +118,16 @@ private class BleManagerClient(private val bleManager: BleManager) : WatchBleCli
         address: String,
         driver: WatchDriver,
         nowProvider: () -> ZonedDateTime,
+        timeZoneId: String?,
+        offsetSeconds: Int,
         onStage: (SyncStage) -> Unit,
         onDriftSample: (Double) -> Unit,
     ): ZonedDateTime = bleManager.syncTime(
-        address,
-        driver,
+        address = address,
+        driver = driver,
         nowProvider = nowProvider,
+        timeZoneId = timeZoneId,
+        offsetSeconds = offsetSeconds,
         onStage = onStage,
         onDriftSample = onDriftSample,
     )
@@ -132,8 +140,11 @@ private class WatchStoreRepository(private val watchStore: WatchStore) : WatchRe
 
     override fun removeWatch(address: String): List<SavedWatch> = watchStore.removeWatch(address)
 
-    override fun markSynced(address: String, timestampIso: String): List<SavedWatch> =
-        watchStore.markSynced(address, timestampIso)
+    override fun markSynced(
+        address: String,
+        timestampIso: String,
+        driftSample: WatchDriftSample?,
+    ): List<SavedWatch> = watchStore.markSynced(address, timestampIso, driftSample)
 
     override fun updateStalenessReminder(address: String, days: Int?): List<SavedWatch> =
         watchStore.updateStalenessReminder(address, days)
@@ -241,37 +252,36 @@ class MainViewModel internal constructor(
         _uiState.update { it.copy(syncState = SyncState.Syncing(watch.name)) }
         activeBleJob = scope.launch {
             try {
-                var preSyncDrift: Double? = null
-                val previousSyncInstant = parseIsoInstantOrNull(watch.lastSyncedIso)
-                val syncedAt = bleClient.syncTimeWithPolicy(
-                    address = watch.address,
+                val result = syncWatchWithPolicy(
+                    watch = watch,
                     driver = driver,
-                    nowProvider = { applyTimePolicy(ZonedDateTime.now(), watch.timeZoneId, watch.offsetSeconds) },
-                    onStage = { stage ->
-                        _uiState.update { it.copy(syncState = SyncState.Syncing(watch.name, stage)) }
+                    nowProvider = { ZonedDateTime.now() },
+                    runSync = { addr, drv, nowProv, tzId, offSec, onDrift ->
+                        bleClient.syncTimeWithPolicy(
+                            address = addr,
+                            driver = drv,
+                            nowProvider = nowProv,
+                            timeZoneId = tzId,
+                            offsetSeconds = offSec,
+                            onStage = { stage ->
+                                _uiState.update { it.copy(syncState = SyncState.Syncing(watch.name, stage)) }
+                            },
+                            onDriftSample = onDrift,
+                        )
                     },
-                    onDriftSample = { drift -> preSyncDrift = drift },
+                    persistSync = { addr, ts, sample ->
+                        runStoreUpdate { watchRepository.markSynced(addr, ts, sample) }
+                    },
                 )
-                val ts = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-                val driftSample = preSyncDrift?.let { drift ->
-                    val elapsed = previousSyncInstant?.let {
-                        Duration.between(it, syncedAt.toInstant()).seconds
-                    }?.takeIf { it > 0L }
-                    WatchDriftSample(
-                        timestampIso = ts,
-                        driftSeconds = drift,
-                        elapsedSinceLastSyncSeconds = elapsed,
+                _uiState.update {
+                    it.copy(
+                        syncState = SyncState.Synced(
+                            watch.name,
+                            result.timestampIso,
+                            result.driftSample?.driftSeconds,
+                        ),
                     )
                 }
-                runStoreUpdate {
-                    val synced = watchRepository.markSynced(watch.address, ts)
-                    if (driftSample != null) {
-                        watchRepository.recordDriftSample(watch.address, driftSample)
-                    } else {
-                        synced
-                    }
-                }
-                _uiState.update { it.copy(syncState = SyncState.Synced(watch.name, ts, preSyncDrift)) }
             } catch (exc: TimeoutCancellationException) {
                 _uiState.update { it.copy(syncState = SyncState.Error(exc.message ?: "Sync timed out")) }
             } catch (exc: CancellationException) {
@@ -315,47 +325,36 @@ class MainViewModel internal constructor(
                     )
                 }
                 try {
-                    var preSyncDrift: Double? = null
-                    val previousSyncInstant = parseIsoInstantOrNull(watch.lastSyncedIso)
-                    val syncedAt = bleClient.syncTimeWithPolicy(
-                        address = watch.address,
+                    syncWatchWithPolicy(
+                        watch = watch,
                         driver = driver,
-                        nowProvider = {
-                            applyTimePolicy(ZonedDateTime.now(), watch.timeZoneId, watch.offsetSeconds)
+                        nowProvider = { ZonedDateTime.now() },
+                        runSync = { addr, drv, nowProv, tzId, offSec, onDrift ->
+                            bleClient.syncTimeWithPolicy(
+                                address = addr,
+                                driver = drv,
+                                nowProvider = nowProv,
+                                timeZoneId = tzId,
+                                offsetSeconds = offSec,
+                                onStage = { stage ->
+                                    _uiState.update {
+                                        it.copy(
+                                            syncState = SyncState.Syncing(
+                                                target = watch.name,
+                                                stage = stage,
+                                                batchIndex = index + 1,
+                                                batchTotal = syncableTotal,
+                                            ),
+                                        )
+                                    }
+                                },
+                                onDriftSample = onDrift,
+                            )
                         },
-                        onStage = { stage ->
-                            _uiState.update {
-                                it.copy(
-                                    syncState = SyncState.Syncing(
-                                        target = watch.name,
-                                        stage = stage,
-                                        batchIndex = index + 1,
-                                        batchTotal = syncableTotal,
-                                    ),
-                                )
-                            }
+                        persistSync = { addr, ts, sample ->
+                            runStoreUpdate { watchRepository.markSynced(addr, ts, sample) }
                         },
-                        onDriftSample = { drift -> preSyncDrift = drift },
                     )
-                    val timestamp = syncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-                    val driftSample = preSyncDrift?.let { drift ->
-                        val elapsed = previousSyncInstant?.let {
-                            Duration.between(it, syncedAt.toInstant()).seconds
-                        }?.takeIf { it > 0L }
-                        WatchDriftSample(
-                            timestampIso = timestamp,
-                            driftSeconds = drift,
-                            elapsedSinceLastSyncSeconds = elapsed,
-                        )
-                    }
-                    runStoreUpdate {
-                        val synced = watchRepository.markSynced(watch.address, timestamp)
-                        if (driftSample != null) {
-                            watchRepository.recordDriftSample(watch.address, driftSample)
-                        } else {
-                            synced
-                        }
-                    }
                     succeeded++
                 } catch (_: TimeoutCancellationException) {
                     failed++
@@ -447,9 +446,14 @@ class MainViewModel internal constructor(
     }
 
     fun updateCompanionPresence(watch: SavedWatch, enabled: Boolean) {
+        updateCompanionPresenceByAddress(watch.address, enabled)
+    }
+
+    fun updateCompanionPresenceByAddress(address: String, enabled: Boolean) {
+        val normalized = address.uppercase()
         scope.launch {
             runStoreUpdate {
-                watchRepository.updateCompanionPresence(watch.address, enabled)
+                watchRepository.updateCompanionPresence(normalized, enabled)
             }
         }
     }

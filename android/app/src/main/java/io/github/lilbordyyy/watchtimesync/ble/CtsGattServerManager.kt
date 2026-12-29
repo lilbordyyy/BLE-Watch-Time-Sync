@@ -82,102 +82,112 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
 
     private val coordinator = CtsGattServerCoordinator(profile, transport)
 
-    private val gattCallback = object : BluetoothGattServerCallback() {
-        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-            if (!profile.status.value.isRunning) return
-            when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> coordinator.onConnected(device)
-                BluetoothProfile.STATE_DISCONNECTED -> coordinator.onDisconnected(device)
+    private fun createGattCallback(serverProvider: () -> BluetoothGattServer?): BluetoothGattServerCallback =
+        object : BluetoothGattServerCallback() {
+            override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+                if (!profile.status.value.isRunning) return
+                when (newState) {
+                    BluetoothProfile.STATE_CONNECTED -> coordinator.onConnected(device)
+                    BluetoothProfile.STATE_DISCONNECTED -> coordinator.onDisconnected(device)
+                }
             }
-        }
 
-        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
-            if (status != BluetoothGatt.GATT_SUCCESS && service.uuid == StandardCtsDriver.SERVICE_UUID) {
-                stop()
-                profile.updateServerState(false, message = "Could not add CTS service")
+            override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+                synchronized(lifecycleLock) {
+                    val callbackServer = serverProvider()
+                    if (handleServiceAddedFailure(
+                            isActiveServer = callbackServer != null && gattServer === callbackServer,
+                            status = status,
+                            serviceUuid = service.uuid,
+                            stopServer = { stop() },
+                            profile = profile,
+                        )
+                    ) {
+                        return
+                    }
+                }
             }
-        }
 
-        override fun onCharacteristicReadRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            offset: Int,
-            characteristic: BluetoothGattCharacteristic,
-        ) {
-            if (!profile.status.value.isRunning) return
-            val knownCharacteristic = characteristic.uuid == StandardCtsDriver.CHAR_UUID ||
-                characteristic.uuid == StandardCtsDriver.LOCAL_TIME_INFO_CHAR_UUID ||
-                (
-                    characteristic.uuid == StandardCtsDriver.REFERENCE_TIME_INFO_CHAR_UUID &&
-                        profile.status.value.referenceTimeInfoEnabled
+            override fun onCharacteristicReadRequest(
+                device: BluetoothDevice,
+                requestId: Int,
+                offset: Int,
+                characteristic: BluetoothGattCharacteristic,
+            ) {
+                if (!profile.status.value.isRunning) return
+                val knownCharacteristic = characteristic.uuid == StandardCtsDriver.CHAR_UUID ||
+                    characteristic.uuid == StandardCtsDriver.LOCAL_TIME_INFO_CHAR_UUID ||
+                    (
+                        characteristic.uuid == StandardCtsDriver.REFERENCE_TIME_INFO_CHAR_UUID &&
+                            profile.status.value.referenceTimeInfoEnabled
+                        )
+                val value = if (knownCharacteristic) coordinator.read(characteristic.uuid, offset) else null
+                val responseStatus = when {
+                    !knownCharacteristic -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                    value == null -> BluetoothGatt.GATT_INVALID_OFFSET
+                    else -> BluetoothGatt.GATT_SUCCESS
+                }
+                sendResponse(device, requestId, responseStatus, offset, value)
+            }
+
+            override fun onDescriptorReadRequest(
+                device: BluetoothDevice,
+                requestId: Int,
+                offset: Int,
+                descriptor: BluetoothGattDescriptor,
+            ) {
+                if (!profile.status.value.isRunning) return
+                val knownDescriptor = descriptor.uuid == CtsGattServerProfile.CCCD_UUID &&
+                    descriptor.characteristic?.uuid == StandardCtsDriver.CHAR_UUID
+                val value = if (knownDescriptor) coordinator.readCccd(device, offset) else null
+                val responseStatus = when {
+                    !knownDescriptor -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                    value == null -> BluetoothGatt.GATT_INVALID_OFFSET
+                    else -> BluetoothGatt.GATT_SUCCESS
+                }
+                sendResponse(device, requestId, responseStatus, offset, value)
+            }
+
+            override fun onDescriptorWriteRequest(
+                device: BluetoothDevice,
+                requestId: Int,
+                descriptor: BluetoothGattDescriptor,
+                preparedWrite: Boolean,
+                responseNeeded: Boolean,
+                offset: Int,
+                value: ByteArray?,
+            ) {
+                if (!profile.status.value.isRunning) return
+                val knownDescriptor = descriptor.uuid == CtsGattServerProfile.CCCD_UUID &&
+                    descriptor.characteristic?.uuid == StandardCtsDriver.CHAR_UUID
+                val valid = knownDescriptor && !preparedWrite && value != null &&
+                    coordinator.writeCccd(device, offset, value)
+                if (responseNeeded) {
+                    sendResponse(
+                        device,
+                        requestId,
+                        if (valid) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE,
+                        offset,
+                        null,
                     )
-            val value = if (knownCharacteristic) coordinator.read(characteristic.uuid, offset) else null
-            val responseStatus = when {
-                !knownCharacteristic -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
-                value == null -> BluetoothGatt.GATT_INVALID_OFFSET
-                else -> BluetoothGatt.GATT_SUCCESS
+                }
             }
-            sendResponse(device, requestId, responseStatus, offset, value)
-        }
 
-        override fun onDescriptorReadRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            offset: Int,
-            descriptor: BluetoothGattDescriptor,
-        ) {
-            if (!profile.status.value.isRunning) return
-            val knownDescriptor = descriptor.uuid == CtsGattServerProfile.CCCD_UUID &&
-                descriptor.characteristic?.uuid == StandardCtsDriver.CHAR_UUID
-            val value = if (knownDescriptor) coordinator.readCccd(device, offset) else null
-            val responseStatus = when {
-                !knownDescriptor -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
-                value == null -> BluetoothGatt.GATT_INVALID_OFFSET
-                else -> BluetoothGatt.GATT_SUCCESS
-            }
-            sendResponse(device, requestId, responseStatus, offset, value)
-        }
-
-        override fun onDescriptorWriteRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            descriptor: BluetoothGattDescriptor,
-            preparedWrite: Boolean,
-            responseNeeded: Boolean,
-            offset: Int,
-            value: ByteArray?,
-        ) {
-            if (!profile.status.value.isRunning) return
-            val knownDescriptor = descriptor.uuid == CtsGattServerProfile.CCCD_UUID &&
-                descriptor.characteristic?.uuid == StandardCtsDriver.CHAR_UUID
-            val valid = knownDescriptor && !preparedWrite && value != null &&
-                coordinator.writeCccd(device, offset, value)
-            if (responseNeeded) {
-                sendResponse(
-                    device,
-                    requestId,
-                    if (valid) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE,
-                    offset,
-                    null,
-                )
+            override fun onCharacteristicWriteRequest(
+                device: BluetoothDevice,
+                requestId: Int,
+                characteristic: BluetoothGattCharacteristic,
+                preparedWrite: Boolean,
+                responseNeeded: Boolean,
+                offset: Int,
+                value: ByteArray?,
+            ) {
+                if (!profile.status.value.isRunning) return
+                if (responseNeeded) {
+                    sendResponse(device, requestId, BluetoothGatt.GATT_WRITE_NOT_PERMITTED, offset, null)
+                }
             }
         }
-
-        override fun onCharacteristicWriteRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            characteristic: BluetoothGattCharacteristic,
-            preparedWrite: Boolean,
-            responseNeeded: Boolean,
-            offset: Int,
-            value: ByteArray?,
-        ) {
-            if (!profile.status.value.isRunning) return
-            if (responseNeeded) {
-                sendResponse(device, requestId, BluetoothGatt.GATT_WRITE_NOT_PERMITTED, offset, null)
-            }
-        }
-    }
 
     private val transportAdvertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
@@ -218,8 +228,10 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
                 profile.updateServerState(false, message = "Enable Bluetooth first")
                 return
             }
+            var openedServer: BluetoothGattServer? = null
+            val callback = createGattCallback { openedServer }
             val server = try {
-                bluetoothManager.openGattServer(context, gattCallback)
+                bluetoothManager.openGattServer(context, callback)
             } catch (_: SecurityException) {
                 profile.updateServerState(false, message = "Bluetooth permission required")
                 return
@@ -228,6 +240,7 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
                 profile.updateServerState(false, message = "GATT server unavailable")
                 return
             }
+            openedServer = server
             gattServer = server
             val service = createService()
             if (!server.addService(service)) {
@@ -276,11 +289,7 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
             try {
                 server.clearServices()
                 if (!server.addService(createService())) {
-                    profile.updateServerState(
-                        running = true,
-                        advertising = profile.status.value.isAdvertising,
-                        message = "Could not update CTS service",
-                    )
+                    handleToggleAddServiceFailure(stopServer = { stop() }, profile = profile)
                 }
             } catch (_: SecurityException) {
                 profile.updateServerState(
@@ -395,4 +404,30 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
 
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    companion object {
+        internal fun handleToggleAddServiceFailure(
+            stopServer: () -> Unit,
+            profile: CtsGattServerProfile,
+        ) {
+            stopServer()
+            profile.updateServerState(running = false, advertising = false, message = "Could not update CTS service")
+        }
+
+        internal fun handleServiceAddedFailure(
+            isActiveServer: Boolean,
+            status: Int,
+            serviceUuid: java.util.UUID,
+            stopServer: () -> Unit,
+            profile: CtsGattServerProfile,
+        ): Boolean {
+            if (!isActiveServer) return false
+            if (status != BluetoothGatt.GATT_SUCCESS && serviceUuid == StandardCtsDriver.SERVICE_UUID) {
+                stopServer()
+                profile.updateServerState(running = false, advertising = false, message = "Could not add CTS service")
+                return true
+            }
+            return false
+        }
+    }
 }

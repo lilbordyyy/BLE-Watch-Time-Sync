@@ -27,7 +27,7 @@
 - **Per-watch Time Policy:** Choose a system or IANA timezone and a -60 to +60 minute adjustment. View CTS drift and its estimated daily rate.
 - **CTS Reference Time:** Optionally expose Bluetooth CTS `0x2A14` from the local time server.
 
-Automation is local to the phone. Companion presence sync is opt-in and uses the Android system association flow. The app still has no `INTERNET` permission, cloud calls, WorkManager, or polling service.
+Automation is local to the phone. Periodic staleness checks run via the Home Screen widget (~6h), plus time-change and app-open checks. Companion presence sync is opt-in and uses the Android system association flow. The app still has no `INTERNET` permission, cloud calls, WorkManager, or polling service.
 
 ## Quick Start
 

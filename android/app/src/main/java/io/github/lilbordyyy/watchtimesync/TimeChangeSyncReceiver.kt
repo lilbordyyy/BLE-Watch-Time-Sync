@@ -33,6 +33,7 @@ class TimeChangeSyncReceiver : BroadcastReceiver() {
         if (result.shouldNotify) {
             SyncNotificationHelper.postTimezoneChanged(context)
         }
+        SyncNotificationHelper.checkAndNotifyStalenessReminders(context, now.epochSecond)
         requestWidgetUpdate(context)
     }
 
