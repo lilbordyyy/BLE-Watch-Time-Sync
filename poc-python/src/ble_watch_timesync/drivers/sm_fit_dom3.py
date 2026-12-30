@@ -299,7 +299,6 @@ class SmFitDom3Driver(WatchDriver):
                     sleeper=effective_sleeper,
                     now_provider=now_provider,
                 )
-            self.last_synced_at = synced_dt
             time_frame = self.encode_time_payload(synced_dt)
             time_reply = await self._write_and_await_reply(
                 client, queue, time_frame, _CMD_SET, _KEY_TIME, timeout
@@ -309,6 +308,7 @@ class SmFitDom3Driver(WatchDriver):
             if time_reply.is_nack:
                 raise RuntimeError("Watch rejected TIME command (NACK)")
 
+            self.last_synced_at = synced_dt
             return time_frame
         finally:
             try:

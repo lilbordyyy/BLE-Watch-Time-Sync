@@ -430,9 +430,17 @@ async def _cmd_sync(
 
     try:
         zone = resolve_timezone(time_zone)
+        fixed_actual = parse_at(at, zone) if at else None
         fixed_time = (
-            apply_time_policy(parse_at(at, zone), zone, adjustment_seconds) if at else None
+            apply_time_policy(fixed_actual, zone, adjustment_seconds)
+            if fixed_actual is not None
+            else None
         )
+
+        def actual_now_provider() -> datetime:
+            if fixed_actual is not None:
+                return fixed_actual
+            return datetime.now(zone)
 
         def now_provider() -> datetime:
             if fixed_time is not None:
@@ -456,6 +464,14 @@ async def _cmd_sync(
                     session_id=session_id,
                     align_second=effective_align,
                     now_provider=now_provider,
+                )
+            elif isinstance(driver, StandardCtsDriver):
+                payload = await driver.sync(
+                    client,
+                    now,
+                    align_second=effective_align,
+                    now_provider=now_provider,
+                    local_info_now_provider=actual_now_provider,
                 )
             else:
                 payload = await driver.sync(

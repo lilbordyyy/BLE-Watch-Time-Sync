@@ -90,10 +90,12 @@ class StandardCtsDriver(WatchDriver):
         *,
         align_second: bool = True,
         now_provider: Callable[[], datetime] | None = None,
+        local_info_now_provider: Callable[[], datetime] | None = None,
     ) -> bytes:
         """Read the watch clock when possible, then write current/local time if supported."""
         del align_second
         self.last_drift_seconds = None
+        self.last_synced_at = None
         services = getattr(client, "services", None)
         current_char = self._find_characteristic(services, self.CHAR_UUID)
         local_info_char = self._find_characteristic(services, self.LOCAL_TIME_INFO_CHAR_UUID)
@@ -117,27 +119,38 @@ class StandardCtsDriver(WatchDriver):
             payload,
             response="write" in current_properties,
         )
+        self.last_synced_at = dt
         if local_info_char is not None and (
             "write" in local_info_char.properties
             or "write-without-response" in local_info_char.properties
         ):
-            await client.write_gatt_char(
-                self.LOCAL_TIME_INFO_CHAR_UUID,
-                self.encode_local_time_info(dt),
-                response="write" in local_info_char.properties,
-            )
-        self.last_synced_at = dt
+            local_info_dt = local_info_now_provider() if local_info_now_provider is not None else dt
+            try:
+                await client.write_gatt_char(
+                    self.LOCAL_TIME_INFO_CHAR_UUID,
+                    self.encode_local_time_info(local_info_dt),
+                    response="write" in local_info_char.properties,
+                )
+            except Exception:
+                pass
         return payload
 
-    @staticmethod
-    def _find_characteristic(services: object, uuid: str) -> object | None:
+    @classmethod
+    def _find_characteristic(cls, services: object, uuid: str) -> object | None:
         if services is None:
             return None
+        fallback: object | None = None
         for service in services:
+            service_uuid = getattr(service, "uuid", None)
+            if service_uuid is not None and str(service_uuid).lower() != cls.SERVICE_UUID:
+                continue
             for characteristic in service.characteristics:
                 if characteristic.uuid.lower() == uuid:
-                    return characteristic
-        return None
+                    if service_uuid is not None:
+                        return characteristic
+                    if fallback is None:
+                        fallback = characteristic
+        return fallback
 
     last_drift_seconds: float | None = None
     last_synced_at: datetime | None = None

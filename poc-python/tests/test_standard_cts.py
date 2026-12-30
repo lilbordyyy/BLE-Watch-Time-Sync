@@ -289,3 +289,133 @@ async def test_drift_command_reads_current_time_without_writing(
     assert "watch time:" in out
     assert "reference time:" in out
     assert "+4.0s fast" in out
+
+
+async def test_cts_sync_tolerates_local_time_info_failure_and_resets_state() -> None:
+    driver = StandardCtsDriver()
+    dt = datetime(2026, 5, 13, 14, 30, 45, tzinfo=UTC)
+
+    class _Characteristic:
+        def __init__(self, uuid: str, properties: list[str]) -> None:
+            self.uuid = uuid
+            self.properties = properties
+
+    class _Service:
+        def __init__(self, uuid: str, chars: list[_Characteristic]) -> None:
+            self.uuid = uuid
+            self.characteristics = chars
+
+    class _Client:
+        services = [
+            _Service(
+                "00001800-0000-1000-8000-00805f9b34fb",
+                [_Characteristic(driver.CHAR_UUID, ["read"])],
+            ),
+            _Service(
+                driver.SERVICE_UUID,
+                [
+                    _Characteristic(driver.CHAR_UUID, ["write"]),
+                    _Characteristic(driver.LOCAL_TIME_INFO_CHAR_UUID, ["write"]),
+                ],
+            ),
+        ]
+
+        def __init__(self) -> None:
+            self.writes: list[tuple[str, bytes, bool]] = []
+
+        async def write_gatt_char(self, uuid: str, data: bytes, response: bool = False) -> None:
+            self.writes.append((uuid, bytes(data), response))
+            if uuid == driver.LOCAL_TIME_INFO_CHAR_UUID:
+                raise RuntimeError("0x2A0F write rejected by watch")
+
+    client = _Client()
+    payload = await driver.sync(client, dt)
+    assert payload == driver.encode_time_payload(dt)
+    assert driver.last_synced_at == dt
+    assert [write[0] for write in client.writes] == [
+        driver.CHAR_UUID,
+        driver.LOCAL_TIME_INFO_CHAR_UUID,
+    ]
+
+    # A subsequent failed sync must clear stale last_synced_at.
+    class _ReadOnlyClient:
+        services = [
+            _Service(driver.SERVICE_UUID, [_Characteristic(driver.CHAR_UUID, ["read"])]),
+        ]
+
+        async def read_gatt_char(self, _uuid: str) -> bytes:
+            return driver.encode_time_payload(dt)
+
+    with pytest.raises(RuntimeError, match="not writable"):
+        await driver.sync(_ReadOnlyClient(), dt)
+    assert driver.last_synced_at is None
+
+
+async def test_cts_sync_uses_unshifted_instant_for_local_time_info() -> None:
+    driver = StandardCtsDriver()
+
+    class _SpringZone(tzinfo):
+        def utcoffset(self, dt: datetime | None) -> timedelta:
+            return timedelta(hours=-5) + self.dst(dt)
+
+        def dst(self, dt: datetime | None) -> timedelta:
+            if dt is not None and dt.hour >= 3:
+                return timedelta(hours=1)
+            return timedelta(0)
+
+        def tzname(self, _dt: datetime | None) -> str:
+            return "EST"
+
+    zone = _SpringZone()
+    actual_std = datetime(2026, 3, 8, 1, 30, 0, tzinfo=zone)
+    shifted_dst = datetime(2026, 3, 8, 3, 30, 0, tzinfo=zone)
+
+    class _Characteristic:
+        def __init__(self, uuid: str, properties: list[str]) -> None:
+            self.uuid = uuid
+            self.properties = properties
+
+    class _Service:
+        uuid = driver.SERVICE_UUID
+        characteristics = [
+            _Characteristic(driver.CHAR_UUID, ["write"]),
+            _Characteristic(driver.LOCAL_TIME_INFO_CHAR_UUID, ["write"]),
+        ]
+
+    class _Client:
+        services = [_Service()]
+
+        def __init__(self) -> None:
+            self.writes: dict[str, bytes] = {}
+
+        async def write_gatt_char(self, uuid: str, data: bytes, response: bool = False) -> None:
+            self.writes[uuid] = bytes(data)
+
+    client = _Client()
+    await driver.sync(
+        client,
+        shifted_dst,
+        local_info_now_provider=lambda: actual_std,
+    )
+    assert client.writes[driver.CHAR_UUID] == driver.encode_time_payload(shifted_dst)
+    # 0x2A0F must reflect Standard Time (DST=0x00) at actual_std, not DST (+1h) at shifted_dst.
+    assert client.writes[driver.LOCAL_TIME_INFO_CHAR_UUID] == bytes([0xEC, 0x00])
+
+
+def test_cli_sync_dry_run_rejects_extreme_offset_cleanly(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rc = main(
+        [
+            "sync",
+            "--driver",
+            "cts",
+            "--address",
+            "00:00:00:00:00:00",
+            "--offset-seconds",
+            "9999999999999",
+            "--dry-run",
+        ]
+    )
+    assert rc == 1
+    assert "Offset seconds out of range" in capsys.readouterr().err
