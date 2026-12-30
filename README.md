@@ -4,7 +4,7 @@
 
 <p><strong>Offline Bluetooth time sync for smartwatches — zero cloud, zero INTERNET permission.</strong></p>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Watch-Time-Sync/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Watch-Time-Sync/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Watch-Time-Sync/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117)](https://github.com/lilbordyyy/Watch-Time-Sync/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/lilbordyyy/Watch-Time-Sync?style=flat-square&label=Release&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Watch-Time-Sync/releases)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Python%203.12%2B-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/Watch-Time-Sync#quick-start)
 [![License](https://img.shields.io/badge/License-MIT-161B22?style=flat-square&labelColor=0D1117)](LICENSE)
