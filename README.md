@@ -4,10 +4,13 @@
 
 <p><strong>Offline Bluetooth time sync for smartwatches — zero cloud, zero INTERNET permission.</strong></p>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Watch-Time-Sync/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117)](https://github.com/lilbordyyy/Watch-Time-Sync/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/lilbordyyy/Watch-Time-Sync?style=flat-square&label=Release&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Watch-Time-Sync/releases)
-[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Python%203.12%2B-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/Watch-Time-Sync#quick-start)
-[![License](https://img.shields.io/badge/License-MIT-161B22?style=flat-square&labelColor=0D1117)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Watch-Time-Sync/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=E6EDF3&labelColor=0D1117)](https://github.com/lilbordyyy/Watch-Time-Sync/actions/workflows/ci.yml)
+[![CodeQL](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Watch-Time-Sync/github-code-scanning/codeql?style=flat-square&label=CodeQL&logo=github&logoColor=E6EDF3&labelColor=0D1117)](https://github.com/lilbordyyy/Watch-Time-Sync/actions/workflows/github-code-scanning/codeql)
+[![Release](https://img.shields.io/github/v/release/lilbordyyy/Watch-Time-Sync?style=flat-square&label=Release&logo=github&logoColor=E6EDF3&labelColor=0D1117&color=1F6FEB)](https://github.com/lilbordyyy/Watch-Time-Sync/releases)
+[![Downloads](https://img.shields.io/github/downloads/lilbordyyy/Watch-Time-Sync/total?style=flat-square&label=Downloads&logo=github&logoColor=E6EDF3&labelColor=0D1117&color=2EA043)](https://github.com/lilbordyyy/Watch-Time-Sync/releases)
+[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Python%203.12%2B-8957E5?style=flat-square&logo=android&logoColor=E6EDF3&labelColor=0D1117)](https://github.com/lilbordyyy/Watch-Time-Sync#quick-start)
+[![Privacy](https://img.shields.io/badge/INTERNET%20Perm-None-238636?style=flat-square&labelColor=0D1117)](#highlights)
+[![License](https://img.shields.io/badge/License-MIT-30363D?style=flat-square&labelColor=0D1117)](LICENSE)
 
 <p><a href="#quick-start">Quick Start</a> · <a href="#faq">FAQ</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
 
