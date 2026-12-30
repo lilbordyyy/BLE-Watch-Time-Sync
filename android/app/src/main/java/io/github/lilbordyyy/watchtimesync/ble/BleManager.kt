@@ -233,7 +233,8 @@ class BleManager(private val context: Context) {
                         ?: throw IllegalStateException(
                             "Characteristic ${cmd.characteristicUuid} not found in ${cmd.serviceUuid}",
                         )
-                    session.writeCharacteristic(char, cmd.payload, cmd.withResponse)
+                    val withResponse = resolveCommandWriteWithResponse(driver, cmd, char.properties)
+                    session.writeCharacteristic(char, cmd.payload, withResponse)
                 }
                 if (driver is StandardCtsDriver) {
                     val localInfo = services
@@ -503,7 +504,7 @@ class BleManager(private val context: Context) {
                 status: Int,
             ) {
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-                    readDeferred?.complete(characteristic.value)
+                    readDeferred?.complete(characteristic.value?.copyOf())
                 } else {
                     readDeferred?.complete(null)
                 }
@@ -516,7 +517,7 @@ class BleManager(private val context: Context) {
                 status: Int,
             ) {
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-                    readDeferred?.complete(value)
+                    readDeferred?.complete(value.copyOf())
                 } else {
                     readDeferred?.complete(null)
                 }
@@ -552,23 +553,29 @@ class BleManager(private val context: Context) {
         }
 
         suspend fun requestMtuAwait(mtu: Int, timeoutMs: Long) {
-            checkConnected()
-            val deferred = CompletableDeferred<Int>()
-            mtuDeferred = deferred
-            if (!runCatching { gatt.requestMtu(mtu) }.getOrDefault(false)) {
-                return
+            val deferred = registerPendingGattDeferred<Int>({ disconnectError }) { mtuDeferred = it }
+            try {
+                if (!runCatching { gatt.requestMtu(mtu) }.getOrDefault(false)) {
+                    return
+                }
+                withTimeoutOrNull(timeoutMs) { deferred.await() }
+            } finally {
+                if (mtuDeferred === deferred) mtuDeferred = null
             }
-            withTimeoutOrNull(timeoutMs) { deferred.await() }
         }
 
         suspend fun discoverServices(): List<android.bluetooth.BluetoothGattService> {
-            checkConnected()
-            val deferred = CompletableDeferred<List<android.bluetooth.BluetoothGattService>>()
-            servicesDeferred = deferred
-            if (!gatt.discoverServices()) {
-                throw IllegalStateException("discoverServices() returned false")
+            val deferred = registerPendingGattDeferred<List<android.bluetooth.BluetoothGattService>>(
+                { disconnectError },
+            ) { servicesDeferred = it }
+            try {
+                if (!gatt.discoverServices()) {
+                    throw IllegalStateException("discoverServices() returned false")
+                }
+                return awaitWithTimeout(10_000L, "Service discovery timed out") { deferred.await() }
+            } finally {
+                if (servicesDeferred === deferred) servicesDeferred = null
             }
-            return awaitWithTimeout(10_000L, "Service discovery timed out") { deferred.await() }
         }
 
         suspend fun enableNotifications(char: BluetoothGattCharacteristic) {
@@ -578,35 +585,44 @@ class BleManager(private val context: Context) {
             }
             val cccd = char.getDescriptor(CCCD_UUID)
                 ?: throw IllegalStateException("CCCD descriptor missing for ${char.uuid}")
-            val deferred = CompletableDeferred<Int>()
-            descriptorWriteDeferred = deferred
-            val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeDescriptor(cccd, value) ==
-                    android.bluetooth.BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                cccd.value = value
-                @Suppress("DEPRECATION")
-                gatt.writeDescriptor(cccd)
+            val deferred = registerPendingGattDeferred<Int>({ disconnectError }) {
+                descriptorWriteDeferred = it
             }
-            if (!started) {
-                throw IllegalStateException("writeDescriptor() failed to start for ${char.uuid}")
-            }
-            val status = awaitWithTimeout(5_000L, "CCCD write timed out for ${char.uuid}") {
-                deferred.await()
-            }
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                throw IllegalStateException("CCCD write failed (status=$status) for ${char.uuid}")
+            try {
+                val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeDescriptor(cccd, value) ==
+                        android.bluetooth.BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    cccd.value = value
+                    @Suppress("DEPRECATION")
+                    gatt.writeDescriptor(cccd)
+                }
+                if (!started) {
+                    throw IllegalStateException("writeDescriptor() failed to start for ${char.uuid}")
+                }
+                val status = awaitWithTimeout(5_000L, "CCCD write timed out for ${char.uuid}") {
+                    deferred.await()
+                }
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    throw IllegalStateException("CCCD write failed (status=$status) for ${char.uuid}")
+                }
+            } finally {
+                if (descriptorWriteDeferred === deferred) descriptorWriteDeferred = null
             }
         }
 
         suspend fun readCharacteristic(char: BluetoothGattCharacteristic): ByteArray? {
-            checkConnected()
-            val deferred = CompletableDeferred<ByteArray?>()
-            readDeferred = deferred
-            if (!gatt.readCharacteristic(char)) return null
-            return withTimeoutOrNull(5_000L) { deferred.await() }
+            val deferred = registerPendingGattDeferred<ByteArray?>({ disconnectError }) {
+                readDeferred = it
+            }
+            try {
+                if (!gatt.readCharacteristic(char)) return null
+                return withTimeoutOrNull(5_000L) { deferred.await() }
+            } finally {
+                if (readDeferred === deferred) readDeferred = null
+            }
         }
 
         suspend fun writeCharacteristic(
@@ -614,33 +630,34 @@ class BleManager(private val context: Context) {
             payload: ByteArray,
             withResponse: Boolean,
         ) {
-            checkConnected()
             val writeType = if (withResponse) {
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             } else {
                 BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             }
-            val deferred = CompletableDeferred<Int>()
-            writeDeferred = deferred
-
-            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(char, payload, writeType) ==
-                    android.bluetooth.BluetoothStatusCodes.SUCCESS
-            } else {
-                char.writeType = writeType
-                @Suppress("DEPRECATION")
-                char.value = payload
-                @Suppress("DEPRECATION")
-                gatt.writeCharacteristic(char)
-            }
-            if (!started) {
-                throw IllegalStateException("writeCharacteristic() failed to start for ${char.uuid}")
-            }
-            val status = awaitWithTimeout(5_000L, "GATT write timed out for ${char.uuid}") {
-                deferred.await()
-            }
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                throw IllegalStateException("GATT write failed (status=$status) for ${char.uuid}")
+            val deferred = registerPendingGattDeferred<Int>({ disconnectError }) { writeDeferred = it }
+            try {
+                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeCharacteristic(char, payload, writeType) ==
+                        android.bluetooth.BluetoothStatusCodes.SUCCESS
+                } else {
+                    char.writeType = writeType
+                    @Suppress("DEPRECATION")
+                    char.value = payload
+                    @Suppress("DEPRECATION")
+                    gatt.writeCharacteristic(char)
+                }
+                if (!started) {
+                    throw IllegalStateException("writeCharacteristic() failed to start for ${char.uuid}")
+                }
+                val status = awaitWithTimeout(5_000L, "GATT write timed out for ${char.uuid}") {
+                    deferred.await()
+                }
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    throw IllegalStateException("GATT write failed (status=$status) for ${char.uuid}")
+                }
+            } finally {
+                if (writeDeferred === deferred) writeDeferred = null
             }
         }
     }
@@ -748,10 +765,44 @@ class BleManager(private val context: Context) {
             )
         }
 
-        internal fun selectCtsLocalTimeWriteWithResponse(properties: Int): Boolean? = when {
+        internal fun <T> registerPendingGattDeferred(
+            currentError: () -> IllegalStateException?,
+            assign: (CompletableDeferred<T>?) -> Unit,
+        ): CompletableDeferred<T> {
+            currentError()?.let { throw it }
+            val deferred = CompletableDeferred<T>()
+            assign(deferred)
+            currentError()?.let { err ->
+                assign(null)
+                deferred.completeExceptionally(err)
+                throw err
+            }
+            return deferred
+        }
+
+        internal fun selectCtsWriteWithResponse(properties: Int): Boolean? = when {
             (properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 -> true
             (properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0 -> false
             else -> null
+        }
+
+        internal fun selectCtsLocalTimeWriteWithResponse(properties: Int): Boolean? =
+            selectCtsWriteWithResponse(properties)
+
+        internal fun resolveCommandWriteWithResponse(
+            driver: WatchDriver,
+            cmd: GattWriteCommand,
+            characteristicProperties: Int,
+        ): Boolean {
+            if (
+                driver is StandardCtsDriver &&
+                cmd.serviceUuid == StandardCtsDriver.SERVICE_UUID &&
+                cmd.characteristicUuid == StandardCtsDriver.CHAR_UUID
+            ) {
+                return selectCtsWriteWithResponse(characteristicProperties)
+                    ?: throw IllegalStateException("CTS Current Time characteristic is not writable")
+            }
+            return cmd.withResponse
         }
 
         /**

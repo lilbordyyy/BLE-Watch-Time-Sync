@@ -102,4 +102,42 @@ class BleTimeoutHandlingTest {
         assertTrue(error is CancellationException)
         assertFalse(error is TimeoutCancellationException)
     }
+
+    @Test
+    fun registerPendingGattDeferredFailsImmediatelyWhenDisconnectRacesAssignment() = runTest {
+        var disconnectError: IllegalStateException? = IllegalStateException("Disconnected (status=0)")
+        var slot: CompletableDeferred<Int>? = null
+
+        // Already disconnected before registration: never assigns slot.
+        val priorError = runCatching {
+            BleManager.registerPendingGattDeferred<Int>({ disconnectError }) { slot = it }
+        }.exceptionOrNull()
+        assertTrue(priorError is IllegalStateException)
+        assertNull(slot)
+
+        // Disconnect arrives between initial check and assignment: clears slot and throws immediately.
+        disconnectError = null
+        var assignedDeferred: CompletableDeferred<Int>? = null
+        val raceError = runCatching {
+            BleManager.registerPendingGattDeferred<Int>({ disconnectError }) { value ->
+                slot = value
+                if (value != null) {
+                    assignedDeferred = value
+                    disconnectError = IllegalStateException("GATT error (status=133, state=0)")
+                }
+            }
+        }.exceptionOrNull()
+        assertTrue(raceError is IllegalStateException)
+        assertEquals("GATT error (status=133, state=0)", raceError?.message)
+        assertNull(slot)
+        assertTrue(assignedDeferred?.isCompleted == true)
+        val awaitedError = runCatching { assignedDeferred!!.await() }.exceptionOrNull()
+        assertEquals("GATT error (status=133, state=0)", awaitedError?.message)
+
+        // Healthy connection: stores and returns active deferred.
+        disconnectError = null
+        val active = BleManager.registerPendingGattDeferred<Int>({ disconnectError }) { slot = it }
+        assertEquals(active, slot)
+        assertFalse(active.isCompleted)
+    }
 }

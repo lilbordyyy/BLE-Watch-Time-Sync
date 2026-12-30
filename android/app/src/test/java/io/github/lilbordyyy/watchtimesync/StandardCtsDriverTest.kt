@@ -2,6 +2,7 @@ package io.github.lilbordyyy.watchtimesync
 
 import android.bluetooth.BluetoothGattCharacteristic
 import io.github.lilbordyyy.watchtimesync.ble.BleManager
+import io.github.lilbordyyy.watchtimesync.driver.KospetT2Driver
 import io.github.lilbordyyy.watchtimesync.driver.StandardCtsDriver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -9,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -115,5 +117,54 @@ class StandardCtsDriverTest {
             BleManager.runOptionalGattStep { throw CancellationException("cancelled") }
         }
         assertTrue(cancelResult.exceptionOrNull() is CancellationException)
+    }
+
+    @Test
+    fun resolveCommandWriteWithResponseHonorsCtsPropertiesAndRejectsReadOnly() {
+        val now = ZonedDateTime.parse("2026-05-13T14:30:45Z")
+        val ctsCmd = driver.buildSyncCommands(now).single()
+
+        assertTrue(
+            BleManager.resolveCommandWriteWithResponse(
+                driver = driver,
+                cmd = ctsCmd,
+                characteristicProperties = BluetoothGattCharacteristic.PROPERTY_WRITE,
+            ),
+        )
+        assertTrue(
+            BleManager.resolveCommandWriteWithResponse(
+                driver = driver,
+                cmd = ctsCmd,
+                characteristicProperties = BluetoothGattCharacteristic.PROPERTY_WRITE or
+                    BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            ),
+        )
+        assertFalse(
+            BleManager.resolveCommandWriteWithResponse(
+                driver = driver,
+                cmd = ctsCmd,
+                characteristicProperties = BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            ),
+        )
+
+        val readOnlyError = runCatching {
+            BleManager.resolveCommandWriteWithResponse(
+                driver = driver,
+                cmd = ctsCmd,
+                characteristicProperties = BluetoothGattCharacteristic.PROPERTY_READ,
+            )
+        }.exceptionOrNull()
+        assertTrue(readOnlyError is IllegalStateException)
+        assertTrue(readOnlyError?.message?.contains("not writable", ignoreCase = true) == true)
+
+        val kospet = KospetT2Driver()
+        val kospetCmd = kospet.buildSyncCommands(now).single()
+        assertTrue(
+            BleManager.resolveCommandWriteWithResponse(
+                driver = kospet,
+                cmd = kospetCmd,
+                characteristicProperties = BluetoothGattCharacteristic.PROPERTY_READ,
+            ),
+        )
     }
 }
