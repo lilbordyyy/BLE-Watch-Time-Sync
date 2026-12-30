@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
@@ -75,3 +75,70 @@ def test_format_drift(seconds: float, expected: str) -> None:
 def test_offset_seconds_rejects_timezone_without_offset() -> None:
     with pytest.raises(ValueError, match="UTC offset"):
         offset_seconds(datetime(2026, 1, 1))
+
+
+class _UsEastern2026(tzinfo):
+    """Minimal tzinfo implementing 2026 US Eastern DST transitions without tzdata."""
+
+    _SPRING_UTC = datetime(2026, 3, 8, 7, 0, 0)  # 02:00 EST -> 03:00 EDT
+    _FALL_UTC = datetime(2026, 11, 1, 6, 0, 0)  # 02:00 EDT -> 01:00 EST
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        return timedelta(hours=-5) + self.dst(dt)
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        if dt is None:
+            return timedelta(0)
+        naive = dt.replace(tzinfo=None)
+        if datetime(2026, 3, 8, 2, 0, 0) <= naive < datetime(2026, 11, 1, 1, 0, 0):
+            return timedelta(hours=1)
+        if datetime(2026, 11, 1, 1, 0, 0) <= naive < datetime(2026, 11, 1, 2, 0, 0):
+            return timedelta(hours=1) if dt.fold == 0 else timedelta(0)
+        return timedelta(0)
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "EDT" if self.dst(dt) else "EST"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        utc_naive = dt.replace(tzinfo=None)
+        if self._SPRING_UTC <= utc_naive < self._FALL_UTC:
+            return (utc_naive + timedelta(hours=-4)).replace(tzinfo=self, fold=0)
+        local_naive = utc_naive + timedelta(hours=-5)
+        fold = (
+            1
+            if datetime(2026, 11, 1, 1, 0, 0) <= local_naive < datetime(2026, 11, 1, 2, 0, 0)
+            else 0
+        )
+        return local_naive.replace(tzinfo=self, fold=fold)
+
+
+def test_align_to_second_boundary_handles_dst_spring_forward_and_fall_back() -> None:
+    eastern = _UsEastern2026()
+
+    async def noop_sleep(_delay: float) -> None:
+        return None
+
+    # Spring-forward: 01:59:59.500 EST (06:59:59.500Z) -> 03:00:00 EDT (07:00:00Z)
+    before_spring = datetime(2026, 3, 8, 1, 59, 59, 500_000, tzinfo=eastern)
+    after_spring = asyncio.run(align_to_second_boundary(before_spring, sleeper=noop_sleep))
+    assert after_spring.astimezone(UTC) == datetime(2026, 3, 8, 7, 0, 0, tzinfo=UTC)
+    assert (after_spring.hour, after_spring.minute, after_spring.second) == (3, 0, 0)
+
+    # Fall-back: 01:59:59.500 EDT fold=0 (05:59:59.500Z) -> 01:00:00 EST fold=1 (06:00:00Z)
+    before_fall = datetime(2026, 11, 1, 1, 59, 59, 500_000, tzinfo=eastern, fold=0)
+    exact_after_fall = datetime(2026, 11, 1, 1, 0, 0, 10_000, tzinfo=eastern, fold=1)
+    after_fall = asyncio.run(
+        align_to_second_boundary(
+            before_fall,
+            sleeper=noop_sleep,
+            now_provider=lambda: exact_after_fall,
+        )
+    )
+    assert after_fall.astimezone(UTC) == datetime(2026, 11, 1, 6, 0, 0, tzinfo=UTC)
+    assert (after_fall.hour, after_fall.minute, after_fall.second, after_fall.fold) == (1, 0, 0, 1)
+
+
+def test_apply_time_policy_rejects_overflow_offset() -> None:
+    base = datetime(2026, 5, 13, 14, 30, 45, tzinfo=UTC)
+    with pytest.raises(ValueError, match="Offset seconds out of range"):
+        apply_time_policy(base, UTC, 10**12)

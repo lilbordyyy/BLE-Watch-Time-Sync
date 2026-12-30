@@ -61,8 +61,11 @@ def apply_time_policy(
         value = value.replace(tzinfo=time_zone)
     else:
         value = value.astimezone(time_zone)
-    adjusted = value.astimezone(UTC) + timedelta(seconds=adjustment_seconds)
-    return adjusted.astimezone(time_zone)
+    try:
+        adjusted = value.astimezone(UTC) + timedelta(seconds=adjustment_seconds)
+        return adjusted.astimezone(time_zone)
+    except OverflowError as exc:
+        raise ValueError(f"Offset seconds out of range: {adjustment_seconds}") from exc
 
 
 def plan_second_boundary(value: datetime) -> float:
@@ -87,7 +90,9 @@ async def align_to_second_boundary(
         import asyncio
 
         sleeper = asyncio.sleep
-    target = value.replace(microsecond=0) + timedelta(seconds=1)
+    target = (
+        value.astimezone(UTC).replace(microsecond=0) + timedelta(seconds=1)
+    ).astimezone(value.tzinfo)
     await sleeper(delay)
     if now_provider is not None:
         after = now_provider().replace(microsecond=0)

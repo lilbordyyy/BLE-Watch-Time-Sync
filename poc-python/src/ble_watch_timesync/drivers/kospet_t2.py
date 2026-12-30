@@ -79,9 +79,9 @@ class KospetT2Driver(WatchDriver):
                     sleeper=effective_sleeper,
                     now_provider=now_provider,
                 )
-            self.last_synced_at = dt
             payload = self.encode_time_payload(dt)
             await client.write_gatt_char(self.TIME_WRITE_CHAR_UUID, payload, response=True)
+            self.last_synced_at = dt
         finally:
             try:
                 await client.stop_notify(self.TIME_NOTIFY_CHAR_UUID)

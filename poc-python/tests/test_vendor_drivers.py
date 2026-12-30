@@ -185,8 +185,11 @@ async def test_sm_fit_dom3_sync_handles_delayed_async_notifications() -> None:
             loop = asyncio.get_running_loop()
             loop.call_later(0.01, self._cb, 0, bytearray(frame))
 
+    async def noop_sleep(_delay: float) -> None:
+        return None
+
     client = _AsyncBleClient()
-    await driver.sync(client, None, timeout=1.0, identity_timeout=1.0)
+    await driver.sync(client, None, timeout=1.0, identity_timeout=1.0, sleeper=noop_sleep)
     assert len(client.writes) == 3
     assert driver.last_session_id == 0x55
     assert driver.last_synced_at is not None
@@ -320,6 +323,22 @@ async def test_kospet_tank_t2_sync_and_stop_notify_cleanup_on_error() -> None:
     with pytest.raises(RuntimeError, match="GATT write failed"):
         await driver.sync(err_client, dt)
     assert err_client.started and err_client.stopped
+    assert driver.last_synced_at is None
+
+
+async def test_sm_fit_dom3_failed_time_write_leaves_last_synced_at_none() -> None:
+    driver = SmFitDom3Driver()
+    dt = datetime(2026, 12, 21, 21, 30, 45, tzinfo=UTC)
+    nack_time_client = _FakeBleClient(
+        responses=[
+            [_reply_frame(0x03, 0x01, 0x20, data=b"\x00\x00\x00\x01")],
+            [_reply_frame(0x02, 0x02, 0x00)],
+            [_reply_frame(0x02, 0x01, 0x00, flags=0x31)],
+        ]
+    )
+    with pytest.raises(RuntimeError, match="TIME command \\(NACK\\)"):
+        await driver.sync(nack_time_client, dt, timeout=0.5, identity_timeout=0.5)
+    assert driver.last_synced_at is None
 
 
 async def test_integer_second_drivers_align_to_next_second_without_sleeping() -> None:
