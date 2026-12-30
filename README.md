@@ -1,17 +1,17 @@
 <div align="center">
 
-# BLE-Watch-Time-Sync
+# Watch-Time-Sync
 
 <p><strong>Offline Bluetooth time sync for smartwatches — zero cloud, zero INTERNET permission.</strong></p>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/BLE-Watch-Time-Sync/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/lilbordyyy/BLE-Watch-Time-Sync?style=flat-square&label=Release&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases)
-[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Python%203.12%2B-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/BLE-Watch-Time-Sync#quick-start)
+[![CI](https://img.shields.io/github/actions/workflow/status/lilbordyyy/Watch-Time-Sync/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Watch-Time-Sync/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/lilbordyyy/Watch-Time-Sync?style=flat-square&label=Release&labelColor=0D1117&color=161B22)](https://github.com/lilbordyyy/Watch-Time-Sync/releases)
+[![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Python%203.12%2B-161B22?style=flat-square&labelColor=0D1117)](https://github.com/lilbordyyy/Watch-Time-Sync#quick-start)
 [![License](https://img.shields.io/badge/License-MIT-161B22?style=flat-square&labelColor=0D1117)](LICENSE)
 
-<p><a href="#quick-start">Quick Start</a> · <a href="#faq">FAQ</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases">Releases</a></p>
+<p><a href="#quick-start">Quick Start</a> · <a href="#faq">FAQ</a> · <a href="#guides">Guides</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
 
-<img src="docs/hero-preview.svg" width="860" alt="BLE-Watch-Time-Sync supported protocols and offline CLI preview">
+<img src="docs/hero-preview.svg" width="860" alt="Watch-Time-Sync supported protocols and offline CLI preview">
 
 </div>
 
@@ -31,7 +31,7 @@ Automation is local to the phone. Periodic staleness checks run via the Home Scr
 
 ## Quick Start
 
-**Android App (`Watch TimeSync`):** Download the latest APK from [GitHub Releases](https://github.com/lilbordyyy/BLE-Watch-Time-Sync/releases) (or `watch-timesync-debug-apk` from GitHub Actions runs). Note: published CI APKs are currently **debug builds** (no release signing keystore is configured in GitHub Secrets yet).
+**Android App (`Watch TimeSync`):** Download the latest APK from [GitHub Releases](https://github.com/lilbordyyy/Watch-Time-Sync/releases) (or `watch-timesync-debug-apk` from GitHub Actions runs). Note: published CI APKs are currently **debug builds** (no release signing keystore is configured in GitHub Secrets yet).
 
 **Supported Watches:**
 
