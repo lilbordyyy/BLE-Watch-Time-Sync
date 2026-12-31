@@ -6,6 +6,13 @@
   <img src="docs/hero-dark.svg" width="880" alt="Watch-Time-Sync supported protocols and offline CLI preview">
 </picture>
 
+<p>
+  <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases"><img src="https://img.shields.io/github/v/release/lilbordyyy/Watch-Time-Sync?style=flat&amp;label=release&amp;labelColor=0D1117&amp;color=FFC799" alt="Latest release"></a>
+  <a href="https://github.com/lilbordyyy/Watch-Time-Sync/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lilbordyyy/Watch-Time-Sync/ci.yml?branch=main&amp;style=flat&amp;label=CI&amp;labelColor=0D1117&amp;color=30D158" alt="CI status"></a>
+  <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases"><img src="https://img.shields.io/github/downloads/lilbordyyy/Watch-Time-Sync/total?style=flat&amp;label=downloads&amp;labelColor=0D1117&amp;color=409CFF" alt="Downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-30363D?style=flat&amp;labelColor=0D1117" alt="License: MIT"></a>
+</p>
+
 <p><a href="#quick-start">Quick Start</a> · <a href="#spec">Supported Watches</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
 
 </div>
