@@ -14,22 +14,22 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-FF453A?style=flat&amp;labelColor=0D1117" alt="License: MIT"></a>
 </p>
 
-<p><a href="#quick-start">Quick Start</a> · <a href="#spec">Supported Watches</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
+<p><a href="#quick-start">Quick Start</a> · <a href="#highlights">Supported Watches</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
 
 </div>
 
-Offline Bluetooth time sync for smartwatches. Zero `android.permission.INTERNET`, zero accounts, zero vendor apps, and zero telemetry.
+Sync the clock on your Bluetooth smartwatch straight from your Android phone. No cloud accounts, no vendor apps, and zero internet access.
 
+## Highlights
 
-## Spec
+Think of this app like a quiet tap-to-set clock over Bluetooth: it connects, fixes your watch time, and gets out of the way.
 
-| Watch / Protocol | Driver ID | Confidence | Notes |
+| Watch / Protocol | Driver ID | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| **Kospet Tank T2** | `kospet_tank_t2` | `verified` | 8-byte `0xA3` command over `0x55FF`/`0x33F1` (notify `0x33F2`) |
-| **Swiss Military DOM 3** (SM Fit Pro / SMA BLE v3) | `sm_fit_dom3` | `verified` | `IDENTITY`/`SESSION` handshake + CRC-16/ARC `TIME_ZONE` & `TIME` over NUS |
-| **Standard BLE CTS (`0x1805`)** | `cts` | `public spec` | 10-byte Bluetooth SIG Current Time Service (`0x2A2B`) |
+| **Kospet Tank T2** | `kospet_tank_t2` | ![Verified](https://img.shields.io/badge/Verified-30D158?style=flat&labelColor=0D1117) | 8-byte `0xA3` command over `0x55FF`/`0x33F1` (notify `0x33F2`) |
+| **Swiss Military DOM 3** (SM Fit Pro / SMA BLE v3) | `sm_fit_dom3` | ![Verified](https://img.shields.io/badge/Verified-30D158?style=flat&labelColor=0D1117) | `IDENTITY`/`SESSION` handshake + CRC-16/ARC `TIME_ZONE` & `TIME` over NUS |
+| **Standard BLE CTS (`0x1805`)** | `cts` | ![Public spec](https://img.shields.io/badge/Public%20spec-409CFF?style=flat&labelColor=0D1117) | 10-byte Bluetooth SIG Current Time Service (`0x2A2B`) |
 
-Highlights:
 - **Offline Only:** CI checks both source and merged Android manifests for `android.permission.INTERNET`.
 - **Safe by Default:** Blocks live writes for drivers marked `pending`.
 - **GATT Inspector:** View services, characteristics, and Battery `%`, then copy a redacted report (`Address: REDACTED`).
@@ -41,7 +41,12 @@ See `docs/protocols/` for clean-room protocol tables.
 
 ## Quick Start
 
-Download the latest APK from [GitHub Releases](https://github.com/lilbordyyy/Watch-Time-Sync/releases) (or `watch-timesync-debug-apk` from GitHub Actions runs). Published CI APKs are currently **debug builds** (no release signing keystore is configured yet).
+1. Open [GitHub Releases](https://github.com/lilbordyyy/Watch-Time-Sync/releases) and download the latest `.apk` (or `watch-timesync-debug-apk` from GitHub Actions runs).
+2. Tap the file on your phone and confirm installing outside the Play Store.
+3. Open the app, pick your watch, and tap **Sync** (then add the **Quick Settings tile** or **Home Screen widget** for 1-tap syncs).
+
+> [!NOTE]
+> Published CI APKs are currently **debug builds** (no release signing keystore is configured yet).
 
 ## Guides
 
@@ -49,22 +54,34 @@ Download the latest APK from [GitHub Releases](https://github.com/lilbordyyy/Wat
 <details>
 <summary><strong>FAQ</strong></summary>
 
-**What does Watch TimeSync do?**
+**What does Watch TimeSync do?**<br>
 It sets the time on supported Bluetooth smartwatches directly from your Android phone without installing the watch brand's companion app.
 
-**Does it track my health data or connect to the internet?**
-No. The app has zero `INTERNET` permission (verified automatically on every build) and only syncs the clock.
+---
 
-**Can a watch read time from the phone?**
-Yes. Expand the CTS Time Server card and start it while the app is open. Advertising is optional; the GATT server can run without it.
+**Does it track my health data or connect to the internet?**<br>
+**No.** The app has zero `INTERNET` permission (verified automatically on every build) and only syncs the clock.
 
-**Why does Android ask me to allow installing unknown apps?**
+---
+
+**Can a watch read time from the phone?**<br>
+**Yes.** Expand the CTS Time Server card and start it while the app is open. Advertising is optional; the GATT server can run without it.
+
+---
+
+**Why does Android ask me to allow installing unknown apps?**<br>
 Because you download the APK directly from GitHub Releases instead of Google Play. Android always asks for confirmation before installing APKs outside the Play Store.
 
-**Will it work with any smartwatch?**
-It works with standard Bluetooth Current Time Service (`0x1805`) watches, plus tested Kospet Tank T2 and SM Fit DOM 3 watches. Unsupported models marked `pending` are blocked from accidental writes.
+---
 
-**How do I remove it?**
+**Will it work with any smartwatch?**<br>
+- Works with standard Bluetooth Current Time Service (`0x1805`) watches.
+- Tested with **Kospet Tank T2** and **SM Fit DOM 3** watches.
+- Unsupported models marked `pending` are blocked from accidental writes.
+
+---
+
+**How do I remove it?**<br>
 Uninstall `Watch TimeSync` like any normal Android app. It leaves no cloud account or background service behind.
 
 </details>
