@@ -20,18 +20,18 @@
 
 Sync the clock on your Bluetooth smartwatch straight from your Android phone. No cloud accounts, no vendor apps, and zero internet access.
 
-> [!IMPORTANT]
+> [!TIP]
 > **100% offline by design.** Every build checks both source and merged Android manifests to confirm `android.permission.INTERNET` is missing.
 
 ## Highlights
 
 Think of this app like a quiet tap-to-set clock over Bluetooth: it connects, fixes your watch time, and gets out of the way.
 
-| Watch / Protocol | Driver ID | Confidence | Notes |
+| Watch / Protocol | Driver ID | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| **Kospet Tank T2** | `kospet_tank_t2` | `verified` | 8-byte `0xA3` command over `0x55FF`/`0x33F1` (notify `0x33F2`) |
-| **Swiss Military DOM 3** (SM Fit Pro / SMA BLE v3) | `sm_fit_dom3` | `verified` | `IDENTITY`/`SESSION` handshake + CRC-16/ARC `TIME_ZONE` & `TIME` over NUS |
-| **Standard BLE CTS (`0x1805`)** | `cts` | `public spec` | 10-byte Bluetooth SIG Current Time Service (`0x2A2B`) |
+| **Kospet Tank T2** | `kospet_tank_t2` | ![Verified](https://img.shields.io/badge/Verified-30D158?style=flat&labelColor=0D1117) | 8-byte `0xA3` command over `0x55FF`/`0x33F1` (notify `0x33F2`) |
+| **Swiss Military DOM 3** (SM Fit Pro / SMA BLE v3) | `sm_fit_dom3` | ![Verified](https://img.shields.io/badge/Verified-30D158?style=flat&labelColor=0D1117) | `IDENTITY`/`SESSION` handshake + CRC-16/ARC `TIME_ZONE` & `TIME` over NUS |
+| **Standard BLE CTS (`0x1805`)** | `cts` | ![Public spec](https://img.shields.io/badge/Public%20spec-409CFF?style=flat&labelColor=0D1117) | 10-byte Bluetooth SIG Current Time Service (`0x2A2B`) |
 
 - **Safe by Default:** Blocks live writes for drivers marked `pending`.
 - **GATT Inspector:** View services, characteristics, and Battery `%`, then copy a redacted report (`Address: REDACTED`).
