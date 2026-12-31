@@ -2,7 +2,7 @@
 
 ## Visibility
 
-This repository is **public** as of `v1.0.0` (verified on hardware and passed the privacy gate). Ongoing maintenance tracks `v1.0.1+`.
+This repository is **public** as of `v1.0.0` (verified on hardware and passed the privacy gate). Ongoing maintenance tracks `v1.1.1+`.
 
 ## Rules
 
@@ -25,4 +25,4 @@ This repository is **public** as of `v1.0.0` (verified on hardware and passed th
 
 ## Status
 
-`v1.0.0` completed and published on `21-12-2026`. Post-release hardening tracks `v1.0.1`.
+`v1.0.0` completed and published on `21-12-2026`. Current release is `v1.1.1` (`30-12-2026`).
