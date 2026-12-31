@@ -14,14 +14,18 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-FF453A?style=flat&amp;labelColor=0D1117" alt="License: MIT"></a>
 </p>
 
-<p><a href="#quick-start">Quick Start</a> · <a href="#spec">Supported Watches</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
+<p><a href="#quick-start">Quick Start</a> · <a href="#highlights">Supported Watches</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
 
 </div>
 
-Offline Bluetooth time sync for smartwatches. Zero `android.permission.INTERNET`, zero accounts, zero vendor apps, and zero telemetry.
+Sync the clock on your Bluetooth smartwatch straight from your Android phone. No cloud accounts, no vendor apps, and zero internet access.
 
+> [!IMPORTANT]
+> **100% offline by design.** Every build checks both source and merged Android manifests to confirm `android.permission.INTERNET` is missing.
 
-## Spec
+## Highlights
+
+Think of this app like a quiet tap-to-set clock over Bluetooth: it connects, fixes your watch time, and gets out of the way.
 
 | Watch / Protocol | Driver ID | Confidence | Notes |
 | :--- | :--- | :--- | :--- |
@@ -29,8 +33,6 @@ Offline Bluetooth time sync for smartwatches. Zero `android.permission.INTERNET`
 | **Swiss Military DOM 3** (SM Fit Pro / SMA BLE v3) | `sm_fit_dom3` | `verified` | `IDENTITY`/`SESSION` handshake + CRC-16/ARC `TIME_ZONE` & `TIME` over NUS |
 | **Standard BLE CTS (`0x1805`)** | `cts` | `public spec` | 10-byte Bluetooth SIG Current Time Service (`0x2A2B`) |
 
-Highlights:
-- **Offline Only:** CI checks both source and merged Android manifests for `android.permission.INTERNET`.
 - **Safe by Default:** Blocks live writes for drivers marked `pending`.
 - **GATT Inspector:** View services, characteristics, and Battery `%`, then copy a redacted report (`Address: REDACTED`).
 - **Sync All & 1-Tap Triggers:** Sync saved watches from the app, Quick Settings tile, launcher shortcut, or Home Screen widget.
@@ -41,7 +43,15 @@ See `docs/protocols/` for clean-room protocol tables.
 
 ## Quick Start
 
-Download the latest APK from [GitHub Releases](https://github.com/lilbordyyy/Watch-Time-Sync/releases) (or `watch-timesync-debug-apk` from GitHub Actions runs). Published CI APKs are currently **debug builds** (no release signing keystore is configured yet).
+1. Open [GitHub Releases](https://github.com/lilbordyyy/Watch-Time-Sync/releases) and download the latest `.apk` (or `watch-timesync-debug-apk` from GitHub Actions runs).
+2. Tap the file on your phone and confirm installing outside the Play Store.
+3. Open the app, pick your watch, and tap **Sync**.
+
+> [!NOTE]
+> Published CI APKs are currently **debug builds** (no release signing keystore is configured yet).
+
+> [!TIP]
+> Once a watch is saved, add the **Quick Settings tile** or **Home Screen widget** to sync in one tap.
 
 ## Guides
 
