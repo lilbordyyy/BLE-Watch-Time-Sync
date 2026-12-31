@@ -49,22 +49,34 @@ Download the latest APK from [GitHub Releases](https://github.com/lilbordyyy/Wat
 <details>
 <summary><strong>FAQ</strong></summary>
 
-**What does Watch TimeSync do?**
+**What does Watch TimeSync do?**<br>
 It sets the time on supported Bluetooth smartwatches directly from your Android phone without installing the watch brand's companion app.
 
-**Does it track my health data or connect to the internet?**
-No. The app has zero `INTERNET` permission (verified automatically on every build) and only syncs the clock.
+---
 
-**Can a watch read time from the phone?**
-Yes. Expand the CTS Time Server card and start it while the app is open. Advertising is optional; the GATT server can run without it.
+**Does it track my health data or connect to the internet?**<br>
+**No.** The app has zero `INTERNET` permission (verified automatically on every build) and only syncs the clock.
 
-**Why does Android ask me to allow installing unknown apps?**
+---
+
+**Can a watch read time from the phone?**<br>
+**Yes.** Expand the CTS Time Server card and start it while the app is open. Advertising is optional; the GATT server can run without it.
+
+---
+
+**Why does Android ask me to allow installing unknown apps?**<br>
 Because you download the APK directly from GitHub Releases instead of Google Play. Android always asks for confirmation before installing APKs outside the Play Store.
 
-**Will it work with any smartwatch?**
-It works with standard Bluetooth Current Time Service (`0x1805`) watches, plus tested Kospet Tank T2 and SM Fit DOM 3 watches. Unsupported models marked `pending` are blocked from accidental writes.
+---
 
-**How do I remove it?**
+**Will it work with any smartwatch?**<br>
+- Works with standard Bluetooth Current Time Service (`0x1805`) watches.
+- Tested with **Kospet Tank T2** and **SM Fit DOM 3** watches.
+- Unsupported models marked `pending` are blocked from accidental writes.
+
+---
+
+**How do I remove it?**<br>
 Uninstall `Watch TimeSync` like any normal Android app. It leaves no cloud account or background service behind.
 
 </details>
