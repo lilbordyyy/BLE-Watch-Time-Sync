@@ -43,13 +43,10 @@ See `docs/protocols/` for clean-room protocol tables.
 
 1. Open [GitHub Releases](https://github.com/lilbordyyy/Watch-Time-Sync/releases) and download the latest `.apk` (or `watch-timesync-debug-apk` from GitHub Actions runs).
 2. Tap the file on your phone and confirm installing outside the Play Store.
-3. Open the app, pick your watch, and tap **Sync**.
+3. Open the app, pick your watch, and tap **Sync** (then add the **Quick Settings tile** or **Home Screen widget** for 1-tap syncs).
 
 > [!NOTE]
 > Published CI APKs are currently **debug builds** (no release signing keystore is configured yet).
-
-> [!TIP]
-> Once a watch is saved, add the **Quick Settings tile** or **Home Screen widget** to sync in one tap.
 
 ## Guides
 
