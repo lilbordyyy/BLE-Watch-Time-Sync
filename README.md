@@ -125,6 +125,15 @@ Android unit tests, manifest `INTERNET` checks, and APK builds run automatically
 
 </details>
 
+## Contributing
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and browse [open good first issues](https://github.com/lilbordyyy/Watch-Time-Sync/issues?q=is%3Aopen+label%3A%22good+first+issue%22):
+
+- **Add support for a new BLE smartwatch driver** ([#19](https://github.com/lilbordyyy/Watch-Time-Sync/issues/19)) — `good first issue`
+- **Declarative JSON watch profiles for app and CLI** ([#63](https://github.com/lilbordyyy/Watch-Time-Sync/issues/63)) — `enhancement`
+- **Verified hardware notes** — test against real watches and document working CTS/BLE behavior
+- **Offline unit tests & docs** — expand protocol parsing tests or clarify troubleshooting steps
+
 ---
 
 <div align="center">
