@@ -2,11 +2,11 @@
 
 ## Status
 
-`VERIFIED` (confirmed on physical Kospet Tank T2 hardware, `2026-12-21`)
+`VERIFIED` (confirmed on physical Kospet Tank T2 hardware, `21-12-2026`)
 
 ## Confidence
 
-`verified` (protocol spec extracted from `com.yc.kospetfit` `v1.0.29`, `versionCode=176`; live clock sync verified on physical watch `2026-12-21`)
+`verified` (protocol spec extracted from `com.yc.kospetfit` `v1.0.29`, `versionCode=176`; live clock sync verified on physical watch `21-12-2026`)
 
 ## Device Name / Chipset
 
@@ -50,7 +50,8 @@ Source: `Watch TimeSync` in-app GATT Inspector.
 
 ### Do-Not-Touch Realtek Chip / DFU Services
 
-> **Warning:** Do NOT write to these services. They belong to Realtek chip info / DFU / OTA subsystems and writing arbitrary bytes risks bricking the watch.
+> [!WARNING]
+> Do not write to these services. They belong to Realtek chip info, DFU, and OTA subsystems, and arbitrary writes can brick your watch.
 
 | Service UUID | Characteristic UUIDs | Properties / Descriptors |
 | --- | --- | --- |
@@ -83,4 +84,4 @@ None.
 
 - Timestamp: `2026-12-21T21:30:45+06:00`
 - Hex Payload: `A307EA0C15151E2D`
-- Live watch confirmation: Verified on physical Kospet Tank T2 (`2026-12-21`)
+- Live watch confirmation: Verified on physical Kospet Tank T2 (`21-12-2026`)

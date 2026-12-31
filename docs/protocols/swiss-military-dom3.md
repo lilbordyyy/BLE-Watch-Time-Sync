@@ -2,11 +2,11 @@
 
 ## Status
 
-`VERIFIED` (confirmed on physical Swiss Military DOM 3 hardware, `2026-12-21`)
+`VERIFIED` (confirmed on physical Swiss Military DOM 3 hardware, `21-12-2026`)
 
 ## Confidence
 
-`verified` (protocol spec extracted from **SM Fit Pro** `com.smart.sm_fit_pro` `v2.1.0.2`, `versionCode=7956`, SMA BLE v3 protocol; live clock sync verified on physical watch `2026-12-21`)
+`verified` (protocol spec extracted from **SM Fit Pro** `com.smart.sm_fit_pro` `v2.1.0.2`, `versionCode=7956`, SMA BLE v3 protocol; live clock sync verified on physical watch `21-12-2026`)
 
 ## Device Name / Chipset
 
@@ -88,4 +88,4 @@ Known check vector: `CRC-16/ARC("123456789") = 0xBB3D`.
 
 ## Reference Capture
 
-- Live watch confirmation: Verified on physical Swiss Military DOM 3 (`2026-12-21`)
+- Live watch confirmation: Verified on physical Swiss Military DOM 3 (`21-12-2026`)

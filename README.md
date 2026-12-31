@@ -14,7 +14,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-FF453A?style=flat&amp;labelColor=0D1117" alt="License: MIT"></a>
 </p>
 
-<p><a href="#quick-start">Quick Start</a> · <a href="#highlights">Supported Watches</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
+<p><a href="#quick-start">Quick Start</a> · <a href="#highlights">Highlights</a> · <a href="#faq">FAQ</a> · <a href="https://github.com/lilbordyyy/Watch-Time-Sync/releases">Releases</a></p>
 
 </div>
 
@@ -37,7 +37,7 @@ Think of this app like a quiet tap-to-set clock over Bluetooth: it connects, fix
 - **Optional Automation:** Time-zone/DST notifications, per-watch staleness reminders (~6h widget checks), and opt-in Android 12+ Companion Device Manager presence sync.
 - **Optional CTS Time Server:** Foreground-only `0x1805` GATT server with optional `0x2A14` reference time. Stops when leaving the foreground.
 
-See `docs/protocols/` for clean-room protocol tables.
+See [docs/protocols/](docs/protocols/) for clean-room protocol tables.
 
 ## Quick Start
 
@@ -75,6 +75,7 @@ Because you download the APK directly from GitHub Releases instead of Google Pla
 ---
 
 **Will it work with any smartwatch?**<br>
+**No.** It works with supported protocols only:
 - Works with standard Bluetooth Current Time Service (`0x1805`) watches.
 - Tested with **Kospet Tank T2** and **SM Fit DOM 3** watches.
 - Unsupported models marked `pending` are blocked from accidental writes.
