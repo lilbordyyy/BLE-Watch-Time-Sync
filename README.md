@@ -20,9 +20,6 @@
 
 Sync the clock on your Bluetooth smartwatch straight from your Android phone. No cloud accounts, no vendor apps, and zero internet access.
 
-> [!TIP]
-> **100% offline by design.** Every build checks both source and merged Android manifests to confirm `android.permission.INTERNET` is missing.
-
 ## Highlights
 
 Think of this app like a quiet tap-to-set clock over Bluetooth: it connects, fixes your watch time, and gets out of the way.
@@ -33,6 +30,7 @@ Think of this app like a quiet tap-to-set clock over Bluetooth: it connects, fix
 | **Swiss Military DOM 3** (SM Fit Pro / SMA BLE v3) | `sm_fit_dom3` | ![Verified](https://img.shields.io/badge/Verified-30D158?style=flat&labelColor=0D1117) | `IDENTITY`/`SESSION` handshake + CRC-16/ARC `TIME_ZONE` & `TIME` over NUS |
 | **Standard BLE CTS (`0x1805`)** | `cts` | ![Public spec](https://img.shields.io/badge/Public%20spec-409CFF?style=flat&labelColor=0D1117) | 10-byte Bluetooth SIG Current Time Service (`0x2A2B`) |
 
+- **Offline Only:** CI checks both source and merged Android manifests for `android.permission.INTERNET`.
 - **Safe by Default:** Blocks live writes for drivers marked `pending`.
 - **GATT Inspector:** View services, characteristics, and Battery `%`, then copy a redacted report (`Address: REDACTED`).
 - **Sync All & 1-Tap Triggers:** Sync saved watches from the app, Quick Settings tile, launcher shortcut, or Home Screen widget.
