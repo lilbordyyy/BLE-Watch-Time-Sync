@@ -19,15 +19,6 @@
 
 Offline Bluetooth time sync for smartwatches. Zero `android.permission.INTERNET`, zero accounts, zero vendor apps, and zero telemetry.
 
-<div align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/bento-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/bento-light.svg">
-  <img src="docs/bento-dark.svg" width="880" alt="Watch-Time-Sync feature overview">
-</picture>
-
-</div>
 
 ## Spec
 
