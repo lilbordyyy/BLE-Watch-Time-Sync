@@ -84,11 +84,15 @@ _CHAR_PROPERTY_FLAGS: tuple[tuple[int, str], ...] = (
 _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _FILE_HEADER_STRUCT = struct.Struct(">8sII")
 _RECORD_HEADER_STRUCT = struct.Struct(">IIIIQ")
+_RECORD_LEN_FLAGS_STRUCT = struct.Struct(">4xII")
+_RECORD_LEN_FLAGS_IND_STRUCT = struct.Struct(">4xII12xB")
+_RECORD_TS_STRUCT = struct.Struct(">Q")
 _ACL_HEADER_STRUCT = struct.Struct("<HH")
 _L2CAP_HEADER_STRUCT = struct.Struct("<HH")
+_ACL_L2CAP_STRUCT = struct.Struct("<HHHH")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AttPacket:
     """Decoded BLE ATT packet extracted from a BTSnoop record."""
 
@@ -101,7 +105,7 @@ class AttPacket:
     payload: bytes
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GattServiceInfo:
     """GATT service discovered in-log or loaded from a GATT JSON snapshot."""
 
@@ -111,7 +115,7 @@ class GattServiceInfo:
     description: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GattHandleInfo:
     """Resolved ATT handle metadata (characteristic or descriptor)."""
 
@@ -126,7 +130,7 @@ class GattHandleInfo:
     source: Literal["snoop", "gatt_json"] = "snoop"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GattHandleMap:
     """ATT handle-to-UUID lookup table from BTSnoop discovery and/or GATT JSON."""
 
@@ -153,7 +157,7 @@ class GattHandleMap:
         return not self.handles and not self.services
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParsedSnoop:
     """ATT packets plus resolved GATT handle map extracted from a BTSnoop capture."""
 
@@ -417,7 +421,7 @@ class _GattDiscoveryCollector:
         self,
         conn_handle: int,
         direction: Literal["TX", "RX"],
-        att_pdu: memoryview | bytearray,
+        att_pdu: bytes | memoryview | bytearray,
     ) -> None:
         if len(att_pdu) < 2:
             return
@@ -472,7 +476,7 @@ class _GattDiscoveryCollector:
 
     @staticmethod
     def _parse_read_by_group_type_rsp(
-        state: _ConnDiscoveryState, att_pdu: memoryview | bytearray
+        state: _ConnDiscoveryState, att_pdu: bytes | memoryview | bytearray
     ) -> None:
         entry_len = att_pdu[1]
         if entry_len not in (6, 20):
@@ -496,7 +500,7 @@ class _GattDiscoveryCollector:
     @staticmethod
     def _parse_char_declarations_rsp(
         state: _ConnDiscoveryState,
-        att_pdu: memoryview | bytearray,
+        att_pdu: bytes | memoryview | bytearray,
         *,
         strict_without_req: bool,
     ) -> None:
@@ -523,7 +527,9 @@ class _GattDiscoveryCollector:
             state.characteristics[val_h] = (char_uuid, props, decl_h)
 
     @staticmethod
-    def _parse_find_info_rsp(state: _ConnDiscoveryState, att_pdu: memoryview | bytearray) -> None:
+    def _parse_find_info_rsp(
+        state: _ConnDiscoveryState, att_pdu: bytes | memoryview | bytearray
+    ) -> None:
         fmt = att_pdu[1]
         if fmt == 0x01:
             entry_len = 4
@@ -642,7 +648,7 @@ def _btsnoop_timestamp(ts_us: int) -> datetime:
         return datetime.max.replace(tzinfo=UTC) if delta_us > 0 else _UNIX_EPOCH
 
 
-def _validate_header(header: bytes | memoryview) -> int:
+def _validate_header(header: bytes | bytearray | memoryview | mmap.mmap) -> int:
     """Validate the 16-byte BTSnoop v1 header and return its datalink type."""
     if len(header) < _FILE_HEADER_STRUCT.size:
         raise ValueError("Invalid BTSnoop header: data shorter than 16 bytes")
@@ -662,7 +668,7 @@ class _PendingAttPdu:
 
     __slots__ = ("expected_len", "buf")
 
-    def __init__(self, expected_len: int, initial_chunk: memoryview) -> None:
+    def __init__(self, expected_len: int, initial_chunk: bytes | bytearray | memoryview) -> None:
         self.expected_len = expected_len
         self.buf = bytearray(initial_chunk)
 
@@ -709,15 +715,17 @@ class _AttRecordDecoder:
         gen = self._conn_gen.get(conn_handle, 0)
         return conn_handle if gen == 0 else ((gen << 16) | conn_handle)
 
-    def _handle_hci_event(self, mv: memoryview, event_start: int, event_len: int) -> None:
+    def _handle_hci_event(
+        self, buf: bytes | bytearray | memoryview | mmap.mmap, event_start: int, event_len: int
+    ) -> None:
         if (
             event_len < 6
-            or mv[event_start] != HCI_EVENT_DISCONNECTION_COMPLETE
-            or mv[event_start + 1] < 4
-            or mv[event_start + 2] != 0x00
+            or buf[event_start] != HCI_EVENT_DISCONNECTION_COMPLETE
+            or buf[event_start + 1] < 4
+            or buf[event_start + 2] != 0x00
         ):
             return
-        disc_handle = (mv[event_start + 3] | (mv[event_start + 4] << 8)) & 0x0FFF
+        disc_handle = (buf[event_start + 3] | (buf[event_start + 4] << 8)) & 0x0FFF
         if self._pending:
             self._pending.pop((disc_handle, "TX"), None)
             self._pending.pop((disc_handle, "RX"), None)
@@ -731,7 +739,7 @@ class _AttRecordDecoder:
 
     def _build_packet(
         self,
-        att_pdu: memoryview | bytearray,
+        att_pdu: bytes | memoryview | bytearray,
         *,
         record_index: int,
         ts_us: int,
@@ -759,38 +767,19 @@ class _AttRecordDecoder:
             payload=bytes(att_pdu[3:]),
         )
 
-    def feed(
+    def _feed_acl_slow(
         self,
-        mv: memoryview,
-        frame_start: int,
-        incl_len: int,
+        buf: bytes | bytearray | memoryview | mmap.mmap,
+        acl_start: int,
+        acl_avail: int,
         flags: int,
-        ts_us: int,
+        rec_off: int,
         record_index: int,
     ) -> AttPacket | None:
-        if self._is_h4:
-            if incl_len < 1:
-                return None
-            indicator = mv[frame_start]
-            if indicator == HCI_EVENT_INDICATOR:
-                self._handle_hci_event(mv, frame_start + 1, incl_len - 1)
-                return None
-            if incl_len < 5 or indicator != HCI_ACL_INDICATOR:
-                return None
-            acl_start = frame_start + 1
-            acl_avail = incl_len - 1
-        else:
-            # Datalink 1001 (H1): bit 1 = cmd/event vs data, bit 0 = controller->host.
-            if (flags & 0x02) != 0:
-                if (flags & 0x01) != 0:
-                    self._handle_hci_event(mv, frame_start, incl_len)
-                return None
-            if incl_len < 4:
-                return None
-            acl_start = frame_start
-            acl_avail = incl_len
-
-        handle_flags, acl_len = _ACL_HEADER_STRUCT.unpack_from(mv, acl_start)
+        """Handle ACL continuation fragments, pending resets, and multi-fragment starts."""
+        if acl_avail < 4:
+            return None
+        handle_flags, acl_len = _ACL_HEADER_STRUCT.unpack_from(buf, acl_start)
         acl_payload_avail = acl_avail - 4
         acl_payload_len = acl_len if acl_len < acl_payload_avail else acl_payload_avail
         acl_payload_start = acl_start + 4
@@ -808,10 +797,11 @@ class _AttRecordDecoder:
             if new_len > pending.expected_len or new_len > self._max_pdu_bytes:
                 del self._pending[key]
                 return None
-            pending.buf.extend(mv[acl_payload_start : acl_payload_start + acl_payload_len])
+            pending.buf.extend(buf[acl_payload_start : acl_payload_start + acl_payload_len])
             if len(pending.buf) < pending.expected_len:
                 return None
             del self._pending[key]
+            ts_us = _RECORD_TS_STRUCT.unpack_from(buf, rec_off + 16)[0]
             return self._build_packet(
                 pending.buf,
                 record_index=record_index,
@@ -827,7 +817,7 @@ class _AttRecordDecoder:
         if acl_payload_len < 4:
             return None
 
-        l2cap_len, cid = _L2CAP_HEADER_STRUCT.unpack_from(mv, acl_payload_start)
+        l2cap_len, cid = _L2CAP_HEADER_STRUCT.unpack_from(buf, acl_payload_start)
         if cid != ATT_CID or l2cap_len < 3 or l2cap_len > self._max_pdu_bytes:
             return None
 
@@ -835,9 +825,9 @@ class _AttRecordDecoder:
         first_chunk_len = acl_payload_len - 4
 
         if first_chunk_len >= l2cap_len:
-            # Fast path: complete ATT PDU in a single ACL frame (zero-copy slice).
+            ts_us = _RECORD_TS_STRUCT.unpack_from(buf, rec_off + 16)[0]
             return self._build_packet(
-                mv[att_start : att_start + l2cap_len],
+                buf[att_start : att_start + l2cap_len],
                 record_index=record_index,
                 ts_us=ts_us,
                 direction=direction,
@@ -846,7 +836,7 @@ class _AttRecordDecoder:
 
         # Multi-fragment ATT PDU: reject early when opcode/handle are already present.
         if first_chunk_len >= 1:
-            first_op = mv[att_start]
+            first_op = buf[att_start]
             if first_op not in self._tracked_opcodes:
                 return None
             if (
@@ -854,70 +844,297 @@ class _AttRecordDecoder:
                 and self._handle is not None
                 and first_op not in _DISCOVERY_OPCODES
             ):
-                pkt_handle = mv[att_start + 1] | (mv[att_start + 2] << 8)
+                pkt_handle = buf[att_start + 1] | (buf[att_start + 2] << 8)
                 if pkt_handle != self._handle:
                     return None
 
         self._pending[key] = _PendingAttPdu(
             expected_len=l2cap_len,
-            initial_chunk=mv[att_start : att_start + first_chunk_len],
+            initial_chunk=buf[att_start : att_start + first_chunk_len],
         )
         return None
 
+    def parse_buffer(
+        self,
+        buf: bytes | bytearray | memoryview | mmap.mmap,
+        pos: int,
+        end: int,
+        packets: list[AttPacket],
+        conn_handles: list[int],
+        *,
+        limit: int,
+        record_index: int,
+    ) -> tuple[int, int, int, bool]:
+        """Scan complete BTSnoop records in buf[pos:end] with inline non-ATT fast rejection.
+
+        Returns (new_pos, new_record_index, needed_bytes_for_next_record, reached_limit).
+        """
+        max_frame = MAX_RECORD_FRAME_BYTES
+        max_pdu_bytes = self._max_pdu_bytes
+        wanted_opcodes = self._wanted_opcodes
+        tracked_opcodes = self._tracked_opcodes
+        discovery_opcodes = _DISCOVERY_OPCODES
+        target_handle = self._handle
+        pending = self._pending
+        conn_gen = self._conn_gen
+        gatt_collector = self._gatt_collector
+        track_gatt = gatt_collector is not None
+        att_names = ATT_OPCODES
+        ts_fn = _btsnoop_timestamp
+        unpack_rec_lf = _RECORD_LEN_FLAGS_STRUCT.unpack_from
+        unpack_rec_lfi = _RECORD_LEN_FLAGS_IND_STRUCT.unpack_from
+        unpack_ts = _RECORD_TS_STRUCT.unpack_from
+        unpack_acl_l2 = _ACL_L2CAP_STRUCT.unpack_from
+        handle_hci_event = self._handle_hci_event
+        feed_acl_slow = self._feed_acl_slow
+        session_key = self._session_key
+        pkt_cls = AttPacket
+        append_pkt = packets.append
+        append_conn = conn_handles.append
+        is_bytes_slice = isinstance(buf, (bytes, mmap.mmap))
+
+        if self._is_h4:
+            limit_end = end - 25
+            while pos <= limit_end:
+                incl_len, flags, ind = unpack_rec_lfi(buf, pos)
+                if incl_len > max_frame:
+                    raise ValueError(
+                        f"BTSnoop record incl_len exceeds max frame size "
+                        f"({incl_len} > {max_frame})"
+                    )
+                frame_start = pos + 24
+                frame_end = frame_start + incl_len
+                if frame_end > end:
+                    return pos, record_index, 24 + incl_len, False
+                rec_off = pos
+                pos = frame_end
+                record_index += 1
+
+                if incl_len == 0:
+                    continue
+                if ind != HCI_ACL_INDICATOR:
+                    if (
+                        ind == HCI_EVENT_INDICATOR
+                        and incl_len >= 7
+                        and buf[frame_start + 1] == HCI_EVENT_DISCONNECTION_COMPLETE
+                    ):
+                        handle_hci_event(buf, frame_start + 1, incl_len - 1)
+                    continue
+
+                if pending or incl_len < 10:
+                    if incl_len >= 5:
+                        pkt = feed_acl_slow(
+                            buf, frame_start + 1, incl_len - 1, flags, rec_off, record_index
+                        )
+                        if pkt is not None:
+                            append_pkt(pkt)
+                            if track_gatt:
+                                append_conn(self.last_conn_handle)
+                            if limit > 0 and len(packets) >= limit:
+                                return pos, record_index, 0, True
+                    continue
+
+                # Fast path: no in-flight ACL reassembly; reject non-ATT L2CAP CID (0x0004) first.
+                if buf[frame_start + 7] != 0x04 or buf[frame_start + 8] != 0x00:
+                    continue
+
+                handle_flags, acl_len, l2cap_len, _cid = unpack_acl_l2(buf, frame_start + 1)
+                if (handle_flags & 0x3000) == 0x1000:
+                    continue
+
+                acl_avail = incl_len - 5
+                acl_payload_len = acl_len if acl_len < acl_avail else acl_avail
+                if acl_payload_len < 4 or l2cap_len < 3 or l2cap_len > max_pdu_bytes:
+                    continue
+
+                att_start = frame_start + 9
+                first_chunk_len = acl_payload_len - 4
+                if first_chunk_len < l2cap_len:
+                    feed_acl_slow(buf, frame_start + 1, incl_len - 1, flags, rec_off, record_index)
+                    continue
+
+                op = buf[att_start]
+                if op not in tracked_opcodes:
+                    continue
+                direction: Literal["TX", "RX"] = "TX" if (flags & 0x01) == 0 else "RX"
+                conn_handle = handle_flags & 0x0FFF
+                if gatt_collector is not None and op in discovery_opcodes:
+                    sess = conn_handle if not conn_gen else session_key(conn_handle)
+                    gatt_collector.feed(sess, direction, buf[att_start : att_start + l2cap_len])
+                if op not in wanted_opcodes:
+                    continue
+                pkt_handle = buf[att_start + 1] | (buf[att_start + 2] << 8)
+                if target_handle is not None and pkt_handle != target_handle:
+                    continue
+                ts_us = unpack_ts(buf, rec_off + 16)[0]
+                payload_slice = buf[att_start + 3 : att_start + l2cap_len]
+                append_pkt(
+                    pkt_cls(
+                        index=record_index,
+                        timestamp=ts_fn(ts_us),
+                        direction=direction,
+                        opcode=op,
+                        opcode_name=att_names.get(op, f"0x{op:02x}"),
+                        handle=pkt_handle,
+                        payload=payload_slice if is_bytes_slice else bytes(payload_slice),
+                    )
+                )
+                if track_gatt:
+                    append_conn(conn_handle if not conn_gen else session_key(conn_handle))
+                if limit > 0 and len(packets) >= limit:
+                    return pos, record_index, 0, True
+
+            # Handle an exact 24-byte trailing record header (0-byte frame or needs more bytes).
+            if end - pos >= 24:
+                incl_len, _flags = unpack_rec_lf(buf, pos)
+                if incl_len > max_frame:
+                    raise ValueError(
+                        f"BTSnoop record incl_len exceeds max frame size "
+                        f"({incl_len} > {max_frame})"
+                    )
+                if pos + 24 + incl_len > end:
+                    return pos, record_index, 24 + incl_len, False
+                pos += 24 + incl_len
+                record_index += 1
+            return pos, record_index, 24, False
+
+        # Datalink 1001 (H1): bit 1 = cmd/event vs data, bit 0 = controller->host.
+        limit_end = end - 24
+        while pos <= limit_end:
+            incl_len, flags = unpack_rec_lf(buf, pos)
+            if incl_len > max_frame:
+                raise ValueError(
+                    f"BTSnoop record incl_len exceeds max frame size "
+                    f"({incl_len} > {max_frame})"
+                )
+            frame_start = pos + 24
+            frame_end = frame_start + incl_len
+            if frame_end > end:
+                return pos, record_index, 24 + incl_len, False
+            rec_off = pos
+            pos = frame_end
+            record_index += 1
+
+            if (flags & 0x02) != 0:
+                if (
+                    (flags & 0x01) != 0
+                    and incl_len >= 6
+                    and buf[frame_start] == HCI_EVENT_DISCONNECTION_COMPLETE
+                ):
+                    handle_hci_event(buf, frame_start, incl_len)
+                continue
+
+            if pending or incl_len < 9:
+                if incl_len >= 4:
+                    pkt = feed_acl_slow(buf, frame_start, incl_len, flags, rec_off, record_index)
+                    if pkt is not None:
+                        append_pkt(pkt)
+                        if track_gatt:
+                            append_conn(self.last_conn_handle)
+                        if limit > 0 and len(packets) >= limit:
+                            return pos, record_index, 0, True
+                continue
+
+            if buf[frame_start + 6] != 0x04 or buf[frame_start + 7] != 0x00:
+                continue
+
+            handle_flags, acl_len, l2cap_len, _cid = unpack_acl_l2(buf, frame_start)
+            if (handle_flags & 0x3000) == 0x1000:
+                continue
+
+            acl_avail = incl_len - 4
+            acl_payload_len = acl_len if acl_len < acl_avail else acl_avail
+            if acl_payload_len < 4 or l2cap_len < 3 or l2cap_len > max_pdu_bytes:
+                continue
+
+            att_start = frame_start + 8
+            first_chunk_len = acl_payload_len - 4
+            if first_chunk_len < l2cap_len:
+                feed_acl_slow(buf, frame_start, incl_len, flags, rec_off, record_index)
+                continue
+
+            op = buf[att_start]
+            if op not in tracked_opcodes:
+                continue
+            direction = "TX" if (flags & 0x01) == 0 else "RX"
+            conn_handle = handle_flags & 0x0FFF
+            if gatt_collector is not None and op in discovery_opcodes:
+                sess = conn_handle if not conn_gen else session_key(conn_handle)
+                gatt_collector.feed(sess, direction, buf[att_start : att_start + l2cap_len])
+            if op not in wanted_opcodes:
+                continue
+            pkt_handle = buf[att_start + 1] | (buf[att_start + 2] << 8)
+            if target_handle is not None and pkt_handle != target_handle:
+                continue
+            ts_us = unpack_ts(buf, rec_off + 16)[0]
+            payload_slice = buf[att_start + 3 : att_start + l2cap_len]
+            append_pkt(
+                pkt_cls(
+                    index=record_index,
+                    timestamp=ts_fn(ts_us),
+                    direction=direction,
+                    opcode=op,
+                    opcode_name=att_names.get(op, f"0x{op:02x}"),
+                    handle=pkt_handle,
+                    payload=payload_slice if is_bytes_slice else bytes(payload_slice),
+                )
+            )
+            if track_gatt:
+                append_conn(conn_handle if not conn_gen else session_key(conn_handle))
+            if limit > 0 and len(packets) >= limit:
+                return pos, record_index, 0, True
+
+        return pos, record_index, 24, False
+
 
 def _parse_btsnoop_bytes_impl(
-    data: bytes | bytearray | memoryview,
+    data: bytes | bytearray | memoryview | mmap.mmap,
     opcodes: set[int] | None = None,
     *,
     handle: int | None = None,
     limit: int = 0,
     track_gatt: bool = False,
 ) -> ParsedSnoop:
-    """Parse raw BTSnoop v1 bytes via zero-copy memoryview with optional GATT discovery."""
+    """Parse raw BTSnoop v1 bytes via zero-copy buffer scanning with optional GATT discovery."""
     wanted_opcodes = set(ATT_OPCODES) if opcodes is None else opcodes
     packets: list[AttPacket] = []
     conn_handles: list[int] = []
 
-    unpack_record = _RECORD_HEADER_STRUCT.unpack_from
-    rec_hdr_size = _RECORD_HEADER_STRUCT.size
-
-    with memoryview(data) as mv:
-        datalink = _validate_header(mv)
+    if isinstance(data, (bytes, bytearray, mmap.mmap)):
+        datalink = _validate_header(data)
         decoder = _AttRecordDecoder(
             is_h4=datalink == DATALINK_H4,
             wanted_opcodes=wanted_opcodes,
             handle=handle,
             track_gatt=track_gatt,
         )
-        offset = _FILE_HEADER_STRUCT.size
-        data_len = len(mv)
-        record_index = 0
-
-        while offset + rec_hdr_size <= data_len:
-            _orig_len, incl_len, flags, _drops, ts_us = unpack_record(mv, offset)
-            offset += rec_hdr_size
-            if incl_len > MAX_RECORD_FRAME_BYTES:
-                raise ValueError(
-                    f"BTSnoop record incl_len exceeds max frame size "
-                    f"({incl_len} > {MAX_RECORD_FRAME_BYTES})"
-                )
-
-            frame_end = offset + incl_len
-            if frame_end > data_len:
-                # Stop cleanly on a truncated trailing record.
-                break
-
-            record_index += 1
-            frame_start = offset
-            offset = frame_end
-
-            pkt = decoder.feed(mv, frame_start, incl_len, flags, ts_us, record_index)
-            if pkt is not None:
-                packets.append(pkt)
-                if track_gatt:
-                    conn_handles.append(decoder.last_conn_handle)
-                if limit > 0 and len(packets) >= limit:
-                    break
+        decoder.parse_buffer(
+            data,
+            _FILE_HEADER_STRUCT.size,
+            len(data),
+            packets,
+            conn_handles,
+            limit=limit,
+            record_index=0,
+        )
+    else:
+        with memoryview(data) as mv:
+            datalink = _validate_header(mv)
+            decoder = _AttRecordDecoder(
+                is_h4=datalink == DATALINK_H4,
+                wanted_opcodes=wanted_opcodes,
+                handle=handle,
+                track_gatt=track_gatt,
+            )
+            decoder.parse_buffer(
+                mv,
+                _FILE_HEADER_STRUCT.size,
+                len(mv),
+                packets,
+                conn_handles,
+                limit=limit,
+                record_index=0,
+            )
 
     return ParsedSnoop(
         packets=packets,
@@ -970,9 +1187,7 @@ def _parse_btsnoop_stream_impl(
     packets: list[AttPacket] = []
     conn_handles: list[int] = []
 
-    unpack_record = _RECORD_HEADER_STRUCT.unpack_from
     file_hdr_size = _FILE_HEADER_STRUCT.size
-    rec_hdr_size = _RECORD_HEADER_STRUCT.size
 
     buf = bytearray()
     pos = 0
@@ -1009,8 +1224,7 @@ def _parse_btsnoop_stream_impl(
     if not _fill(file_hdr_size):
         raise ValueError("Invalid BTSnoop header: data shorter than 16 bytes")
 
-    with memoryview(buf) as mv:
-        datalink = _validate_header(mv[pos : pos + file_hdr_size])
+    datalink = _validate_header(buf)
     pos += file_hdr_size
     decoder = _AttRecordDecoder(
         is_h4=datalink == DATALINK_H4,
@@ -1021,40 +1235,15 @@ def _parse_btsnoop_stream_impl(
     record_index = 0
 
     while True:
-        buf_len = len(buf)
-        need_bytes = 0
-        reached_limit = False
-
-        with memoryview(buf) as mv:
-            while True:
-                avail = buf_len - pos
-                if avail < rec_hdr_size:
-                    need_bytes = rec_hdr_size
-                    break
-                _orig_len, incl_len, flags, _drops, ts_us = unpack_record(mv, pos)
-                if incl_len > MAX_RECORD_FRAME_BYTES:
-                    raise ValueError(
-                        f"BTSnoop record incl_len exceeds max frame size "
-                        f"({incl_len} > {MAX_RECORD_FRAME_BYTES})"
-                    )
-                needed_total = rec_hdr_size + incl_len
-                if avail < needed_total:
-                    need_bytes = needed_total
-                    break
-
-                frame_start = pos + rec_hdr_size
-                pos += needed_total
-                record_index += 1
-
-                pkt = decoder.feed(mv, frame_start, incl_len, flags, ts_us, record_index)
-                if pkt is not None:
-                    packets.append(pkt)
-                    if track_gatt:
-                        conn_handles.append(decoder.last_conn_handle)
-                    if limit > 0 and len(packets) >= limit:
-                        reached_limit = True
-                        break
-
+        pos, record_index, need_bytes, reached_limit = decoder.parse_buffer(
+            buf,
+            pos,
+            len(buf),
+            packets,
+            conn_handles,
+            limit=limit,
+            record_index=record_index,
+        )
         if reached_limit or not _fill(need_bytes):
             break
 

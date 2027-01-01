@@ -690,3 +690,40 @@ def test_corrupt_deflate_encrypted_and_unsupported_zip_raise_value_error(
             parse_btsnoop_file(archive)
         assert main(["parse-snoop", str(archive)]) == 1
         assert "Failed to parse BTSnoop file" in capsys.readouterr().err
+
+
+def test_zero_length_records_and_zero_chunk_fragment_start_h4_and_h1() -> None:
+    ts = datetime(2026, 12, 21, 15, 30, 45, tzinfo=UTC)
+    att_pdu = bytes([0x12]) + (0x001A).to_bytes(2, "little") + b"\xde\xad\xbe\xef"
+    l2cap_only = struct.pack("<HH", len(att_pdu), 0x0004)  # first_chunk_len == 0
+
+    for datalink, include_h4 in ((DATALINK_H4, True), (DATALINK_H1, False)):
+        start_frame = _build_acl_raw_frame(
+            l2cap_only, conn_handle=0x0040, pb_flag=0x00, include_h4_indicator=include_h4
+        )
+        cont_frame = _build_acl_raw_frame(
+            att_pdu, conn_handle=0x0040, pb_flag=0x01, include_h4_indicator=include_h4
+        )
+        single_frame = _build_att_acl_frame(
+            0x52, 0x001A, b"\xaa\xbb", include_h4_indicator=include_h4
+        )
+        data = b"".join(
+            [
+                _build_header(datalink),
+                _build_record(b"", flags=0, ts=ts),  # 0-byte record mid-stream
+                _build_record(start_frame, flags=0, ts=ts),
+                _build_record(cont_frame, flags=0, ts=ts),
+                _build_record(single_frame, flags=0, ts=ts),
+                _build_record(b"", flags=0, ts=ts),  # 0-byte record at exact EOF
+            ]
+        )
+
+        by_bytes = parse_btsnoop_bytes(data)
+        by_mv = parse_btsnoop_bytes(memoryview(data))
+        by_stream = parse_btsnoop_stream(io.BytesIO(data), chunk_size=11)
+        assert by_bytes == by_mv == by_stream
+        assert [(p.index, p.payload) for p in by_bytes] == [
+            (3, b"\xde\xad\xbe\xef"),
+            (4, b"\xaa\xbb"),
+        ]
+
