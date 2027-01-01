@@ -88,10 +88,12 @@ class WatchStore(context: Context) {
             driftSample: WatchDriftSample? = null,
         ): List<SavedWatch> = watches.map { watch ->
             if (watch.address.equals(address, ignoreCase = true)) {
+                val validSample = driftSample?.takeIf { it.driftSeconds.isFinite() }
                 watch.copy(
                     lastSyncedIso = timestampIso,
-                    driftHistory = if (driftSample != null) {
-                        (watch.driftHistory + driftSample).takeLast(MAX_DRIFT_SAMPLES)
+                    skipNextDriftSample = false,
+                    driftHistory = if (validSample != null) {
+                        (watch.driftHistory + validSample).takeLast(MAX_DRIFT_SAMPLES)
                     } else {
                         watch.driftHistory
                     },
@@ -108,7 +110,12 @@ class WatchStore(context: Context) {
             offsetSeconds: Int,
         ): List<SavedWatch> = watches.map { watch ->
             if (watch.address.equals(address, ignoreCase = true)) {
-                watch.copy(timeZoneId = timeZoneId, offsetSeconds = offsetSeconds)
+                val policyChanged = timeZoneId != watch.timeZoneId || offsetSeconds != watch.offsetSeconds
+                watch.copy(
+                    timeZoneId = timeZoneId,
+                    offsetSeconds = offsetSeconds,
+                    skipNextDriftSample = watch.skipNextDriftSample || policyChanged,
+                )
             } else {
                 watch
             }
@@ -118,11 +125,14 @@ class WatchStore(context: Context) {
             watches: List<SavedWatch>,
             address: String,
             sample: WatchDriftSample,
-        ): List<SavedWatch> = watches.map { watch ->
-            if (watch.address.equals(address, ignoreCase = true)) {
-                watch.copy(driftHistory = (watch.driftHistory + sample).takeLast(MAX_DRIFT_SAMPLES))
-            } else {
-                watch
+        ): List<SavedWatch> {
+            if (!sample.driftSeconds.isFinite()) return watches
+            return watches.map { watch ->
+                if (watch.address.equals(address, ignoreCase = true)) {
+                    watch.copy(driftHistory = (watch.driftHistory + sample).takeLast(MAX_DRIFT_SAMPLES))
+                } else {
+                    watch
+                }
             }
         }
 
@@ -183,6 +193,7 @@ class WatchStore(context: Context) {
                                 "companionPresenceEnabled" to obj.optBoolean("companionPresenceEnabled", false),
                                 "timeZoneId" to obj.optNonNullString("timeZoneId"),
                                 "offsetSeconds" to obj.optInt("offsetSeconds", 0),
+                                "skipNextDriftSample" to obj.optBoolean("skipNextDriftSample", false),
                                 "driftHistory" to historyList,
                             ),
                         )
@@ -207,6 +218,7 @@ class WatchStore(context: Context) {
                     }
                     .put("timeZoneId", record["timeZoneId"])
                     .put("offsetSeconds", record["offsetSeconds"])
+                    .put("skipNextDriftSample", record["skipNextDriftSample"])
                     .put(
                         "driftHistory",
                         JSONArray().apply {

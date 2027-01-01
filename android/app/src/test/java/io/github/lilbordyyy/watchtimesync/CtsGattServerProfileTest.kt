@@ -302,5 +302,24 @@ class CtsGattServerProfileTest {
         assertTrue(handledActive)
         assertEquals(1, activeStops)
         assertFalse(profile.status.value.isRunning)
+
+        assertFalse(CtsGattServerManager.isServerCallbackActive(isActiveServer = false, isRunning = true))
+        assertFalse(CtsGattServerManager.isServerCallbackActive(isActiveServer = true, isRunning = false))
+        assertTrue(CtsGattServerManager.isServerCallbackActive(isActiveServer = true, isRunning = true))
+    }
+
+    @Test
+    fun clearSubscriptionsResetsSubscribedCountWithoutDroppingConnectedCount() {
+        val profile = CtsGattServerProfile()
+        val peer = Any()
+        profile.setConnected(peer, true)
+        assertTrue(profile.writeCccd(peer, 0, byteArrayOf(1, 0)))
+        assertEquals(1, profile.status.value.connectedDeviceCount)
+        assertEquals(1, profile.status.value.subscribedDeviceCount)
+
+        profile.clearSubscriptions()
+        assertEquals(1, profile.status.value.connectedDeviceCount)
+        assertEquals(0, profile.status.value.subscribedDeviceCount)
+        assertTrue(profile.subscribedPeers().isEmpty())
     }
 }

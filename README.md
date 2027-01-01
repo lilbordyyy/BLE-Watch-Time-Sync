@@ -36,6 +36,7 @@ Think of this app like a quiet tap-to-set clock over Bluetooth: it connects, fix
 - **Sync All & 1-Tap Triggers:** Sync saved watches from the app, Quick Settings tile, launcher shortcut, or Home Screen widget.
 - **Optional Automation:** Time-zone/DST notifications, per-watch staleness reminders (~6h widget checks), and opt-in Android 12+ Companion Device Manager presence sync.
 - **Optional CTS Time Server:** Foreground-only `0x1805` GATT server with optional `0x2A14` reference time. Stops when leaving the foreground.
+- **Per-Watch Policy & Drift Tracking:** Set a per-watch timezone and fixed offset, and track CTS pre-sync clock drift across syncs.
 
 See [docs/protocols/](docs/protocols/) for clean-room protocol tables.
 

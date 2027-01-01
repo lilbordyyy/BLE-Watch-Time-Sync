@@ -6,7 +6,7 @@ description: 'Read-only Day Shift Scout audit: inspect repo, check prior art, an
 Run a read-only Scout audit on this repository directly inside Antigravity.
 
 ## Rules
-- **Scope:** This repository only. Never read, search, or edit external vaults (`Antigravity-Brain`, `Personal`, `Study`) or unrelated repositories.
+- **Scope:** This repository only. Never read, search, or edit external vaults or unrelated repositories.
 - **No Copilot (`no copilot`):** Do all inspection, research, and issue drafting directly in Antigravity. Never invoke `copilot.cmd` or assign `@copilot`.
 - **Read-only:** Zero code edits, zero branch changes, zero commits, and zero PRs.
 

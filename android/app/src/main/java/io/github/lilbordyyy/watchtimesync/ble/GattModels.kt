@@ -68,6 +68,7 @@ data class SavedWatch(
     val timeZoneId: String? = null,
     val offsetSeconds: Int = 0,
     val driftHistory: List<WatchDriftSample> = emptyList(),
+    val skipNextDriftSample: Boolean = false,
 )
 
 data class ScanResultItem(

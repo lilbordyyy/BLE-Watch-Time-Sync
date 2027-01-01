@@ -418,14 +418,15 @@ class MainViewModel internal constructor(
         }
     }
 
-    fun removeWatch(watch: SavedWatch) {
-        if (activeBleJob?.isActive == true) return
+    fun removeWatch(watch: SavedWatch): Boolean {
+        if (activeBleJob?.isActive == true) return false
         scope.launch {
             runStoreUpdate {
                 bleClient.clearSession(watch.address)
                 watchRepository.removeWatch(watch.address)
             }
         }
+        return true
     }
 
     fun setTimezoneAlertsEnabled(enabled: Boolean) {

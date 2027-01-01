@@ -12,12 +12,14 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.data.WatchStore
+import io.github.lilbordyyy.watchtimesync.driver.DriverRegistry
 import java.time.Instant
 
 object SyncNotificationHelper {
     private const val CHANNEL_ID = "sync_reminders"
     private const val TIMEZONE_NOTIFICATION_ID = 6501
     private const val STALENESS_NOTIFICATION_ID_BASE = 6600
+    private val stalenessLock = Any()
 
     fun postTimezoneChanged(context: Context): Boolean = post(
         context = context,
@@ -36,11 +38,17 @@ object SyncNotificationHelper {
     fun checkAndNotifyStalenessReminders(
         context: Context,
         nowEpochSeconds: Long = Instant.now().epochSecond,
-    ): Int {
+    ): Int = synchronized(stalenessLock) {
         val watches = WatchStore(context).loadWatches()
         val triggerStore = SyncTriggerStore(context)
         var posted = 0
-        findStaleWatches(watches, nowEpochSeconds).forEach { watch ->
+        findStaleWatches(
+            watches = watches,
+            nowEpochSeconds = nowEpochSeconds,
+            canWriteSafely = { watch ->
+                watch.driverId?.let { DriverRegistry.findById(it)?.canWriteSafely() } == true
+            },
+        ).forEach { watch ->
             if (shouldPostStalenessReminder(
                     watch = watch,
                     nowEpochSeconds = nowEpochSeconds,
@@ -51,7 +59,7 @@ object SyncNotificationHelper {
                 posted++
             }
         }
-        return posted
+        posted
     }
 
     private fun post(context: Context, id: Int, title: String, message: String): Boolean {

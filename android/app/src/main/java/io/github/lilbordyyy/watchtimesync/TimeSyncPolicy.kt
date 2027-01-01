@@ -54,15 +54,19 @@ suspend fun syncWatchWithPolicy(
         watch.offsetSeconds,
     ) { drift -> preSyncDrift = drift }
     val timestampIso = actualSyncedAt.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-    val driftSample = preSyncDrift?.let { drift ->
-        val elapsed = previousSyncInstant?.let {
-            Duration.between(it, actualSyncedAt.toInstant()).seconds
-        }?.takeIf { it > 0L }
-        WatchDriftSample(
-            timestampIso = timestampIso,
-            driftSeconds = drift,
-            elapsedSinceLastSyncSeconds = elapsed,
-        )
+    val driftSample = if (watch.skipNextDriftSample) {
+        null
+    } else {
+        preSyncDrift?.let { drift ->
+            val elapsed = previousSyncInstant?.let {
+                Duration.between(it, actualSyncedAt.toInstant()).seconds
+            }?.takeIf { it > 0L }
+            WatchDriftSample(
+                timestampIso = timestampIso,
+                driftSeconds = drift,
+                elapsedSinceLastSyncSeconds = elapsed,
+            )
+        }
     }
     persistSync(watch.address, timestampIso, driftSample)
     return SyncWithPolicyResult(

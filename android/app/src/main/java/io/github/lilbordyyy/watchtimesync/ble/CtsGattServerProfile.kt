@@ -218,6 +218,13 @@ class CtsGattServerProfile(
         }
     }
 
+    fun clearSubscriptions() {
+        synchronized(lock) {
+            subscribedPeers.clear()
+            updateCountsLocked()
+        }
+    }
+
     fun reset() {
         synchronized(lock) {
             connectedPeers.clear()

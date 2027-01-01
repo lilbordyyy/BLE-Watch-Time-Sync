@@ -6,7 +6,7 @@ description: 'Day Shift Builder: implement up to 3 open day-shift issues as veri
 Execute approved `day-shift` issues in this repository directly inside Antigravity.
 
 ## Rules
-- **Scope:** This repository only. Never read, search, or edit external vaults (`Antigravity-Brain`, `Personal`, `Study`) or unrelated repositories.
+- **Scope:** This repository only. Never read, search, or edit external vaults or unrelated repositories.
 - **No Copilot (`no copilot`):** Do all coding, debugging, and testing directly in Antigravity. Never invoke `copilot.cmd` or assign `@copilot`.
 - **Safe Git:** Never merge PRs and never push directly to `main`.
 

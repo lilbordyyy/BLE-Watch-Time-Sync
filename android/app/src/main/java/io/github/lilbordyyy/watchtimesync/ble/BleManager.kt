@@ -31,6 +31,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
@@ -68,16 +69,10 @@ class BleManager(private val context: Context) {
         sessionPrefs.edit().remove(address.uppercase()).apply()
     }
 
-    private suspend fun <T> withExclusiveBle(block: suspend () -> T): T {
-        if (!processOperationMutex.tryLock()) {
-            throw IllegalStateException("Another Bluetooth operation is already in progress")
-        }
-        return try {
-            block()
-        } finally {
-            processOperationMutex.unlock()
-        }
-    }
+    private suspend fun <T> withExclusiveBle(
+        waitForLock: Boolean = false,
+        block: suspend () -> T,
+    ): T = runWithExclusiveMutex(processOperationMutex, waitForLock, block)
 
     suspend fun scanDevices(
         durationMs: Long = 6_000L,
@@ -172,9 +167,11 @@ class BleManager(private val context: Context) {
         nowProvider: () -> ZonedDateTime = { ZonedDateTime.now() },
         timeZoneId: String? = null,
         offsetSeconds: Int = 0,
+        waitForLock: Boolean = false,
+        allowInteractiveBind: Boolean = true,
         onStage: (SyncStage) -> Unit = {},
         onDriftSample: (Double) -> Unit = {},
-    ): ZonedDateTime = withExclusiveBle {
+    ): ZonedDateTime = withExclusiveBle(waitForLock = waitForLock) {
         withContext(Dispatchers.IO) {
             if (!driver.canWriteSafely()) {
                 throw IllegalStateException(
@@ -190,6 +187,7 @@ class BleManager(private val context: Context) {
                     nowProvider = nowProvider,
                     timeZoneId = timeZoneId,
                     offsetSeconds = offsetSeconds,
+                    allowInteractiveBind = allowInteractiveBind,
                     onStage = onStage,
                 )
             }
@@ -269,6 +267,7 @@ class BleManager(private val context: Context) {
         nowProvider: () -> ZonedDateTime,
         timeZoneId: String?,
         offsetSeconds: Int,
+        allowInteractiveBind: Boolean,
         onStage: (SyncStage) -> Unit,
     ): ZonedDateTime {
         return withConnectedGatt(address, requestMtu = driver.needsExtendedMtu) { session ->
@@ -291,6 +290,7 @@ class BleManager(private val context: Context) {
                 nowProvider = nowProvider,
                 timeZoneId = timeZoneId,
                 offsetSeconds = offsetSeconds,
+                allowInteractiveBind = allowInteractiveBind,
                 randomIdProvider = { Random.nextInt(1, Int.MAX_VALUE) },
                 clearCachedSession = { clearSession(sessionKey) },
                 saveCachedSession = { savedId -> sessionPrefs.edit().putInt(sessionKey, savedId).apply() },
@@ -668,6 +668,24 @@ class BleManager(private val context: Context) {
         private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val processOperationMutex = Mutex()
 
+        internal suspend fun <T> runWithExclusiveMutex(
+            mutex: Mutex,
+            waitForLock: Boolean,
+            block: suspend () -> T,
+        ): T {
+            if (waitForLock) {
+                return mutex.withLock { block() }
+            }
+            if (!mutex.tryLock()) {
+                throw IllegalStateException("Another Bluetooth operation is already in progress")
+            }
+            return try {
+                block()
+            } finally {
+                mutex.unlock()
+            }
+        }
+
         internal fun resolveTargetTime(
             actualNow: ZonedDateTime,
             timeZoneId: String?,
@@ -819,6 +837,7 @@ class BleManager(private val context: Context) {
             saveCachedSession: (Int) -> Unit,
             timeZoneId: String? = null,
             offsetSeconds: Int = 0,
+            allowInteractiveBind: Boolean = true,
             onStage: (SyncStage) -> Unit = {},
             sleeper: suspend (Duration) -> Unit = { duration ->
                 val millis = (duration.toNanos() + 999_999L) / 1_000_000L
@@ -846,6 +865,9 @@ class BleManager(private val context: Context) {
             }
 
             if (activeSessionId == null) {
+                if (!allowInteractiveBind) {
+                    throw IllegalStateException("DOM 3 requires interactive pairing confirmation in the app")
+                }
                 onStage(SyncStage.CONFIRM_PAIRING)
                 val randomId = randomIdProvider()
                 val reply = writeAndAwait(

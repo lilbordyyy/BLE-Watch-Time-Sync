@@ -765,10 +765,29 @@ class MainViewModelTest {
         assertEquals(0, scanCalls)
         assertEquals(SyncState.Syncing("Swiss DOM 3"), vm.uiState.value.syncState)
 
+        // Removing a watch while a BLE operation is active must return false.
+        assertFalse(vm.removeWatch(watch))
+        assertEquals(listOf(watch), vm.uiState.value.savedWatches)
+
         // ViewModel.onCleared() cancels the active BLE job cleanly.
         vm.clearForTest()
         advanceUntilIdle()
         assertTrue(cancelled)
+    }
+
+    @Test
+    fun removeWatchReturnsTrueWhenIdle() = runTest {
+        val base = StandardTestDispatcher(testScheduler)
+        val watch = SavedWatch(fakeAddress1, "TANK T2", "kospet_tank_t2")
+        val repo = FakeWatchRepository(initialWatches = listOf(watch))
+        val ble = FakeBleClient()
+        val vm = MainViewModel(ble, repo, mainDispatcher = base, ioDispatcher = base)
+        advanceUntilIdle()
+
+        assertTrue(vm.removeWatch(watch))
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.savedWatches.isEmpty())
+        vm.clearForTest()
     }
 
     @Test

@@ -3,6 +3,11 @@ package io.github.lilbordyyy.watchtimesync
 import io.github.lilbordyyy.watchtimesync.ble.BleManager
 import io.github.lilbordyyy.watchtimesync.ble.SyncStage
 import io.github.lilbordyyy.watchtimesync.driver.SmFitDom3Driver
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -340,5 +345,97 @@ class Dom3SessionFlowTest {
             driver.encodeTimePayload(expectedNextSecond).toList(),
             writtenTimePayloads.single().toList(),
         )
+    }
+
+    @Test
+    fun backgroundSyncRejectsMissingAndNackedSessionWithoutIdentityOrConfirmPairing() = runTest {
+        val missingStages = mutableListOf<SyncStage>()
+        val missingCalls = mutableListOf<Pair<Int, Int>>()
+        val missingError = runCatching {
+            BleManager.runDom3HandshakeAndSync(
+                driver = driver,
+                cachedSessionId = null,
+                nowProvider = { fixedNow },
+                randomIdProvider = { 55 },
+                clearCachedSession = {},
+                saveCachedSession = {},
+                allowInteractiveBind = false,
+                onStage = { missingStages += it },
+                writeAndAwait = { _, cmd, key, _ ->
+                    missingCalls += cmd to key
+                    ackFrame(cmd, key)
+                },
+            )
+        }.exceptionOrNull()
+        assertTrue(missingError is IllegalStateException)
+        assertTrue(missingError?.message?.contains("interactive pairing", ignoreCase = true) == true)
+        assertTrue(missingStages.isEmpty())
+        assertTrue(missingCalls.isEmpty())
+
+        var cleared = false
+        val nackStages = mutableListOf<SyncStage>()
+        val nackCalls = mutableListOf<Pair<Int, Int>>()
+        val nackError = runCatching {
+            BleManager.runDom3HandshakeAndSync(
+                driver = driver,
+                cachedSessionId = 42,
+                nowProvider = { fixedNow },
+                randomIdProvider = { 55 },
+                clearCachedSession = { cleared = true },
+                saveCachedSession = {},
+                allowInteractiveBind = false,
+                onStage = { nackStages += it },
+                writeAndAwait = { _, cmd, key, _ ->
+                    nackCalls += cmd to key
+                    nackFrame(cmd, key)
+                },
+            )
+        }.exceptionOrNull()
+        assertTrue(nackError is IllegalStateException)
+        assertTrue(cleared)
+        assertTrue(nackStages.isEmpty())
+        assertEquals(
+            listOf(SmFitDom3Driver.CMD_SESSION_INT to SmFitDom3Driver.KEY_SESSION_INT),
+            nackCalls,
+        )
+    }
+
+    @Test
+    fun exclusiveBleMutexFastFailsOrWaitsAccordingToFlag() = runTest {
+        val mutex = Mutex()
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+
+        val first = launch {
+            BleManager.runWithExclusiveMutex(mutex, waitForLock = false) {
+                events += "first-start"
+                entered.complete(Unit)
+                gate.await()
+                events += "first-end"
+            }
+        }
+        entered.await()
+
+        val fastFailError = runCatching {
+            BleManager.runWithExclusiveMutex(mutex, waitForLock = false) {
+                events += "fast-should-not-run"
+            }
+        }.exceptionOrNull()
+        assertTrue(fastFailError is IllegalStateException)
+
+        val queued = launch {
+            BleManager.runWithExclusiveMutex(mutex, waitForLock = true) {
+                events += "queued-run"
+            }
+        }
+        runCurrent()
+        assertEquals(listOf("first-start"), events)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        first.join()
+        queued.join()
+        assertEquals(listOf("first-start", "first-end", "queued-run"), events)
     }
 }
