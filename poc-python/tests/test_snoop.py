@@ -650,3 +650,43 @@ def test_orphan_and_oversized_continuations_handled_safely(
     assert [p.payload for p in parse_btsnoop_stream(io.BytesIO(capped_data), chunk_size=16)] == [
         b"\xfe\xed"
     ]
+
+
+def test_corrupt_deflate_encrypted_and_unsupported_zip_raise_value_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    payload = _build_header(DATALINK_H4) + (b"ABCDEFGHIJKLMNOP" * 200)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("btsnoop_hci.log", payload)
+    base_zip = buf.getvalue()
+
+    # 1) Corrupt deflate stream inside zip member (triggers zlib.error during read)
+    corrupt_deflate = bytearray(base_zip)
+    data_start = 30 + len("btsnoop_hci.log")
+    corrupt_deflate[data_start + 10] ^= 0x55
+    corrupt_deflate[data_start + 11] ^= 0xAA
+    bad_deflate_path = tmp_path / "bad_deflate.zip"
+    bad_deflate_path.write_bytes(bytes(corrupt_deflate))
+
+    # 2) Unsupported compression method (triggers NotImplementedError)
+    unsupported = bytearray(base_zip)
+    unsupported[8], unsupported[9] = 99, 0
+    cd_off = unsupported.find(b"PK\x01\x02")
+    unsupported[cd_off + 10], unsupported[cd_off + 11] = 99, 0
+    unsupported_path = tmp_path / "unsupported_method.zip"
+    unsupported_path.write_bytes(bytes(unsupported))
+
+    # 3) Encrypted member flag set (triggers RuntimeError)
+    encrypted = bytearray(base_zip)
+    encrypted[6] |= 1
+    encrypted[cd_off + 8] |= 1
+    encrypted_path = tmp_path / "encrypted.zip"
+    encrypted_path.write_bytes(bytes(encrypted))
+
+    for archive in (bad_deflate_path, unsupported_path, encrypted_path):
+        with pytest.raises(ValueError, match="Corrupt zip"):
+            parse_btsnoop_file(archive)
+        assert main(["parse-snoop", str(archive)]) == 1
+        assert "Failed to parse BTSnoop file" in capsys.readouterr().err

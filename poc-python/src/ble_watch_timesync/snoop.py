@@ -8,6 +8,7 @@ import mmap
 import struct
 import uuid as uuid_lib
 import zipfile
+import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,8 @@ STREAM_CHUNK_BYTES = 262_144
 
 ATT_CID = 0x0004
 HCI_ACL_INDICATOR = 0x02
+HCI_EVENT_INDICATOR = 0x04
+HCI_EVENT_DISCONNECTION_COMPLETE = 0x05
 ACL_PB_CONTINUATION = 0x01
 
 ATT_OPCODES: dict[int, str] = {
@@ -674,6 +677,7 @@ class _AttRecordDecoder:
         "_handle",
         "_max_pdu_bytes",
         "_pending",
+        "_conn_gen",
         "_gatt_collector",
         "last_conn_handle",
     )
@@ -697,8 +701,27 @@ class _AttRecordDecoder:
             MAX_RECORD_FRAME_BYTES if max_pdu_bytes is None else max_pdu_bytes
         )
         self._pending: dict[tuple[int, Literal["TX", "RX"]], _PendingAttPdu] = {}
+        self._conn_gen: dict[int, int] = {}
         self._gatt_collector = _GattDiscoveryCollector() if track_gatt else None
         self.last_conn_handle: int = 0
+
+    def _session_key(self, conn_handle: int) -> int:
+        gen = self._conn_gen.get(conn_handle, 0)
+        return conn_handle if gen == 0 else ((gen << 16) | conn_handle)
+
+    def _handle_hci_event(self, mv: memoryview, event_start: int, event_len: int) -> None:
+        if (
+            event_len < 6
+            or mv[event_start] != HCI_EVENT_DISCONNECTION_COMPLETE
+            or mv[event_start + 1] < 4
+            or mv[event_start + 2] != 0x00
+        ):
+            return
+        disc_handle = (mv[event_start + 3] | (mv[event_start + 4] << 8)) & 0x0FFF
+        if self._pending:
+            self._pending.pop((disc_handle, "TX"), None)
+            self._pending.pop((disc_handle, "RX"), None)
+        self._conn_gen[disc_handle] = self._conn_gen.get(disc_handle, 0) + 1
 
     def build_gatt_map(self) -> GattHandleMap:
         """Build the resolved GATT handle map collected during decoding."""
@@ -746,13 +769,23 @@ class _AttRecordDecoder:
         record_index: int,
     ) -> AttPacket | None:
         if self._is_h4:
-            if incl_len < 5 or mv[frame_start] != HCI_ACL_INDICATOR:
+            if incl_len < 1:
+                return None
+            indicator = mv[frame_start]
+            if indicator == HCI_EVENT_INDICATOR:
+                self._handle_hci_event(mv, frame_start + 1, incl_len - 1)
+                return None
+            if incl_len < 5 or indicator != HCI_ACL_INDICATOR:
                 return None
             acl_start = frame_start + 1
             acl_avail = incl_len - 1
         else:
-            # Datalink 1001 (H1): bit 1 marks command/event vs data packet.
-            if (flags & 0x02) != 0 or incl_len < 4:
+            # Datalink 1001 (H1): bit 1 = cmd/event vs data, bit 0 = controller->host.
+            if (flags & 0x02) != 0:
+                if (flags & 0x01) != 0:
+                    self._handle_hci_event(mv, frame_start, incl_len)
+                return None
+            if incl_len < 4:
                 return None
             acl_start = frame_start
             acl_avail = incl_len
@@ -784,7 +817,7 @@ class _AttRecordDecoder:
                 record_index=record_index,
                 ts_us=ts_us,
                 direction=direction,
-                conn_handle=conn_handle,
+                conn_handle=self._session_key(conn_handle),
             )
 
         # Any start packet resets stale incomplete reassembly on the same link+direction.
@@ -808,7 +841,7 @@ class _AttRecordDecoder:
                 record_index=record_index,
                 ts_us=ts_us,
                 direction=direction,
-                conn_handle=conn_handle,
+                conn_handle=self._session_key(conn_handle),
             )
 
         # Multi-fragment ATT PDU: reject early when opcode/handle are already present.
@@ -1167,8 +1200,14 @@ def _parse_btsnoop_file_impl(
                         max_bytes=max_bytes,
                         track_gatt=track_gatt,
                     )
-        except zipfile.BadZipFile as exc:
-            raise ValueError(f"Corrupt zip archive: {path}") from exc
+        except (
+            zipfile.BadZipFile,
+            zlib.error,
+            EOFError,
+            NotImplementedError,
+            RuntimeError,
+        ) as exc:
+            raise ValueError(f"Corrupt zip archive: {path} ({exc})") from exc
 
     if path.stat().st_size == 0:
         raise ValueError("Invalid BTSnoop header: data shorter than 16 bytes")

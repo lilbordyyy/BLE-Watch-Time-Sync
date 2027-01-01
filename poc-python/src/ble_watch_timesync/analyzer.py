@@ -814,8 +814,8 @@ def analyze_snoop_packets(
     gatt_map: GattHandleMap | None = None,
 ) -> SnoopAnalysis:
     """Analyze ATT write packets from a ParsedSnoop to rank candidate time-sync frames."""
-    if tolerance_seconds < 0:
-        raise ValueError("tolerance_seconds must be 0 or greater.")
+    if not math.isfinite(tolerance_seconds) or tolerance_seconds < 0:
+        raise ValueError("tolerance_seconds must be a finite number 0 or greater.")
 
     effective_gatt = gatt_map if gatt_map is not None else parsed.gatt_map
     wall_offsets: tuple[int, ...] = (
