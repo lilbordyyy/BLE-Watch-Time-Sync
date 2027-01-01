@@ -132,13 +132,26 @@ async def _cmd_inspect(
                     )
                     descs_export: list[dict[str, str]] = []
                     for desc in char.descriptors:
-                        print(f"    Desc {desc.uuid} ({desc.description})")
-                        descs_export.append(
-                            {
-                                "uuid": desc.uuid,
-                                "description": desc.description,
-                            }
+                        desc_handle = getattr(desc, "handle", None)
+                        desc_handle_hex = (
+                            f"0x{desc_handle:04x}"
+                            if isinstance(desc_handle, int) and not isinstance(desc_handle, bool)
+                            else None
                         )
+                        if desc_handle_hex is not None:
+                            print(
+                                f"    Desc {desc.uuid} handle={desc_handle_hex} "
+                                f"({desc.description})"
+                            )
+                        else:
+                            print(f"    Desc {desc.uuid} ({desc.description})")
+                        desc_entry: dict[str, str] = {
+                            "uuid": desc.uuid,
+                            "description": desc.description,
+                        }
+                        if desc_handle_hex is not None:
+                            desc_entry["handle"] = desc_handle_hex
+                        descs_export.append(desc_entry)
                     chars_export.append(
                         {
                             "uuid": char.uuid,

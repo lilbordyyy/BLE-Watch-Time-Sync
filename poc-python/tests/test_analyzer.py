@@ -829,3 +829,195 @@ def test_cli_analyze_snoop_error_handling(
     analysis = analyze_btsnoop_file(empty_log)
     assert analysis.write_packets_analyzed == 0
     assert analysis.candidates == ()
+
+
+def test_disconnect_isolates_reused_conn_handle_and_clears_pending_fragments() -> None:
+    from ble_watch_timesync.snoop import DATALINK_H1
+
+    ts = datetime(2026, 12, 21, 15, 30, 45, tzinfo=UTC)
+    disc_payload = bytes([0x05, 0x04, 0x00, 0x40, 0x00, 0x13])  # status=0x00, handle=0x0040
+    # Failed disconnect event (status=0x02) must NOT reset the active session.
+    failed_disc_payload = bytes([0x05, 0x04, 0x02, 0x40, 0x00, 0x00])
+
+    # Incomplete first fragment for Device A on handle 0x001A (expects 16-byte ATT PDU, sends 8)
+    stale_pdu = _att_write(0x001A, b"\xaa" * 13)
+    stale_first = struct.pack("<HH", len(stale_pdu), 0x0004) + stale_pdu[:8]
+    orphan_cont = stale_pdu[8:]
+
+    def _make_acl(l2cap_or_cont: bytes, *, pb: int, h4: bool) -> bytes:
+        acl = struct.pack("<HH", (pb << 12) | 0x0040, len(l2cap_or_cont)) + l2cap_or_cont
+        return (bytes([0x02]) + acl) if h4 else acl
+
+    def _make_att(att_pdu: bytes, *, h4: bool) -> bytes:
+        l2cap = struct.pack("<HH", len(att_pdu), 0x0004) + att_pdu
+        return _make_acl(l2cap, pb=0x00, h4=h4)
+
+    for datalink, h4 in ((DATALINK_H4, True), (DATALINK_H1, False)):
+        disc_frame = (bytes([0x04]) + disc_payload) if h4 else disc_payload
+        failed_disc_frame = (bytes([0x04]) + failed_disc_payload) if h4 else failed_disc_payload
+        disc_flags = 1 if h4 else 0x03
+
+        raw = b"".join(
+            [
+                _header(datalink),
+                # Session 1 (Device A on 0x0040): wider service 0x0008..0x0020 (0xAAAA), char 0x1111
+                _record(_make_att(_req_read_by_group_type(1, 0xFFFF, 0x2800), h4=h4), 0, ts),
+                _record(
+                    _make_att(_rsp_primary_services_16([(0x0008, 0x0020, 0xAAAA)]), h4=h4),
+                    1,
+                    ts,
+                ),
+                _record(_make_att(_req_read_by_type(0x0008, 0x0020, 0x2803), h4=h4), 0, ts),
+                _record(
+                    _make_att(_rsp_chars_16([(0x0019, 0x08, 0x001A, 0x1111)]), h4=h4),
+                    1,
+                    ts,
+                ),
+                # Failed disconnect must leave Session 1 active
+                _record(failed_disc_frame, disc_flags, ts),
+                _record(_make_att(_att_write(0x001A, b"\x01\x01"), h4=h4), 0, ts),
+                # Stale fragmented write started just before real disconnect
+                _record(_make_acl(stale_first, pb=0x00, h4=h4), 0, ts),
+                _record(disc_frame, disc_flags, ts),
+                # Orphan continuation on reused 0x0040 must NOT complete Device A's fragment
+                _record(_make_acl(orphan_cont, pb=0x01, h4=h4), 0, ts),
+                # Session 2 (Watch B on reused 0x0040): service 0x0010..0x001E (0x55FF), char 0x33F1
+                _record(_make_att(_req_read_by_group_type(1, 0xFFFF, 0x2800), h4=h4), 0, ts),
+                _record(
+                    _make_att(_rsp_primary_services_16([(0x0010, 0x001E, 0x55FF)]), h4=h4),
+                    1,
+                    ts,
+                ),
+                _record(_make_att(_req_read_by_type(0x0010, 0x001E, 0x2803), h4=h4), 0, ts),
+                _record(
+                    _make_att(_rsp_chars_16([(0x0019, 0x08, 0x001A, 0x33F1)]), h4=h4),
+                    1,
+                    ts,
+                ),
+                _record(_make_att(_att_write(0x001A, b"\x02\x02"), h4=h4), 0, ts),
+                # Session 3 (cached reconnect on 0x0040 with no discovery) falls back to Watch B
+                _record(disc_frame, disc_flags, ts),
+                _record(_make_att(_att_write(0x001A, b"\x03\x03"), h4=h4), 0, ts),
+            ]
+        )
+
+        parsed_bytes = parse_btsnoop_bytes_with_gatt(raw)
+        parsed_stream = parse_btsnoop_stream_with_gatt(io.BytesIO(raw), chunk_size=17)
+        assert parsed_bytes == parsed_stream
+        assert [p.payload for p in parsed_bytes.packets] == [b"\x01\x01", b"\x02\x02", b"\x03\x03"]
+
+        info0 = parsed_bytes.resolve_packet(0)
+        assert info0 is not None
+        assert info0.uuid == "00001111-0000-1000-8000-00805f9b34fb"
+        assert info0.service_uuid == "0000aaaa-0000-1000-8000-00805f9b34fb"
+
+        info1 = parsed_bytes.resolve_packet(1)
+        assert info1 is not None
+        assert info1.uuid == "000033f1-0000-1000-8000-00805f9b34fb"
+        assert info1.service_uuid == "000055ff-0000-1000-8000-00805f9b34fb"
+
+        info2 = parsed_bytes.resolve_packet(2)
+        assert info2 is not None
+        assert info2.uuid == "000033f1-0000-1000-8000-00805f9b34fb"
+
+
+async def test_inspect_json_exports_descriptor_handles_for_cached_snoop_analysis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    from ble_watch_timesync.analyzer import render_markdown_draft
+    from ble_watch_timesync.cli import _cmd_inspect
+
+    nus_svc = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+    nus_tx = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+    nus_rx = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+    cccd_uuid = "00002902-0000-1000-8000-00805f9b34fb"
+
+    fake_services = [
+        SimpleNamespace(
+            uuid=nus_svc,
+            description="Nordic UART",
+            characteristics=[
+                SimpleNamespace(
+                    uuid=nus_tx,
+                    handle=0x0012,
+                    properties=["write"],
+                    description="NUS TX",
+                    descriptors=[],
+                ),
+                SimpleNamespace(
+                    uuid=nus_rx,
+                    handle=0x0014,
+                    properties=["notify"],
+                    description="NUS RX",
+                    descriptors=[
+                        SimpleNamespace(
+                            uuid=cccd_uuid,
+                            handle=0x0015,
+                            description="Client Characteristic Configuration",
+                        )
+                    ],
+                ),
+            ],
+        )
+    ]
+
+    class _FakeInspectClient:
+        services = fake_services
+
+        def __init__(self, _address: str, timeout: float) -> None:
+            assert timeout == 5.0
+
+        async def __aenter__(self) -> _FakeInspectClient:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "bleak",
+        SimpleNamespace(
+            BleakClient=_FakeInspectClient,
+            BleakError=type("BleakError", (Exception,), {}),
+        ),
+    )
+
+    gatt_json = tmp_path / "gatt.json"
+    rc = await _cmd_inspect("AA:BB:CC:DD:EE:FF", 5.0, gatt_json, include_address=False)
+    assert rc == 0
+
+    exported = json.loads(gatt_json.read_text(encoding="utf-8"))
+    assert exported["services"][0]["characteristics"][1]["descriptors"][0]["handle"] == "0x0015"
+
+    # Cached-GATT capture (no in-log discovery): only CCCD write + DOM 3 time write
+    tz_plus_6 = timezone(timedelta(hours=6))
+    dt_local = datetime(2026, 12, 21, 21, 30, 45, tzinfo=tz_plus_6)
+    dt_utc = dt_local.astimezone(UTC)
+    _tz_pkt, time_pkt = SmFitDom3Driver().build_sync_packets(dt_local)
+
+    log_path = tmp_path / "cached.log"
+    log_path.write_bytes(
+        b"".join(
+            [
+                _header(),
+                _record(_acl_frame(_att_write(0x0015, b"\x01\x00")), 0, dt_utc),
+                _record(_acl_frame(_att_write(0x0012, time_pkt)), 0, dt_utc),
+            ]
+        )
+    )
+
+    analysis = analyze_btsnoop_file(log_path, gatt_json_path=gatt_json)
+    assert analysis.cccd_enabled_chars == ((nus_svc, nus_rx, 0x0015),)
+    md = render_markdown_draft(analysis)
+    assert f"**Notify Characteristic UUID:** `{nus_rx}`" in md
+
+
+def test_analyze_snoop_packets_rejects_non_finite_tolerance() -> None:
+    parsed = parse_btsnoop_bytes_with_gatt(_header())
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="finite"):
+            analyze_snoop_packets(parsed, tolerance_seconds=bad)
