@@ -169,4 +169,34 @@ class TimeSyncPolicyTest {
         assertEquals("2026-05-12T10:00:00Z", persistedSample?.timestampIso)
         assertEquals(172_800L, persistedSample?.elapsedSinceLastSyncSeconds)
     }
+
+    @Test
+    fun syncWatchWithPolicySkipsDriftSampleWhenFlagged() = runTest {
+        val driver = StandardCtsDriver()
+        val now = ZonedDateTime.parse("2026-05-12T10:00:00Z")
+        var persistedSample: WatchDriftSample? = WatchDriftSample("sentinel", 1.0)
+        val watch = SavedWatch(
+            address = "AA:BB:CC:DD:EE:01",
+            name = "CTS Watch",
+            driverId = "cts",
+            lastSyncedIso = "2026-05-10T10:00:00Z",
+            timeZoneId = "UTC",
+            offsetSeconds = 300,
+            skipNextDriftSample = true,
+        )
+        val result = syncWatchWithPolicy(
+            watch = watch,
+            driver = driver,
+            nowProvider = { now },
+            runSync = { _, _, nowProv, _, _, onDrift ->
+                onDrift(300.0)
+                nowProv()
+            },
+            persistSync = { _, _, sample ->
+                persistedSample = sample
+            },
+        )
+        assertNull(result.driftSample)
+        assertNull(persistedSample)
+    }
 }

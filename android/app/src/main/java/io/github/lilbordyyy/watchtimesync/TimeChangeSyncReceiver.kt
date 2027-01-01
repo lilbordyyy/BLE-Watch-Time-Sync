@@ -20,24 +20,39 @@ class TimeChangeSyncReceiver : BroadcastReceiver() {
             watch.driverId?.let { DriverRegistry.findById(it)?.canWriteSafely() } == true
         }
         val stateStore = SyncTriggerStore(context)
+        val previousState = stateStore.loadState()
         val result = evaluateTimeChangeTrigger(
             action = intent.action.orEmpty(),
-            state = stateStore.loadState(),
+            state = previousState,
             nowEpochSeconds = now.epochSecond,
             timezoneId = zone.id,
             utcOffsetSeconds = offset.totalSeconds,
             daylightSaving = rules.isDaylightSavings(now),
             hasSyncableWatches = hasSyncableWatches,
         )
-        stateStore.saveEvaluationState(result.state)
-        if (result.shouldNotify) {
+        val posted = if (result.shouldNotify) {
             SyncNotificationHelper.postTimezoneChanged(context)
+        } else {
+            false
         }
+        stateStore.saveEvaluationState(applyNotificationPostOutcome(previousState, result, posted))
         SyncNotificationHelper.checkAndNotifyStalenessReminders(context, now.epochSecond)
         requestWidgetUpdate(context)
     }
 
     companion object {
+        internal fun applyNotificationPostOutcome(
+            previousState: SyncTriggerState,
+            result: TimeChangeTriggerResult,
+            posted: Boolean,
+        ): SyncTriggerState = if (result.shouldNotify && !posted) {
+            result.state.copy(
+                lastTimezoneNotificationEpochSeconds = previousState.lastTimezoneNotificationEpochSeconds,
+            )
+        } else {
+            result.state
+        }
+
         fun requestWidgetUpdate(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, WatchSyncWidgetProvider::class.java))

@@ -27,7 +27,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -313,6 +312,11 @@ fun MainScreen(
                                         listOf(null, 7, 14, 30).forEach { days ->
                                             TextButton(
                                                 onClick = { onStalenessReminderChanged(watch, days) },
+                                                enabled = if (days == null) {
+                                                    canSyncWatch || watch.stalenessReminderDays != null
+                                                } else {
+                                                    canSyncWatch
+                                                },
                                             ) {
                                                 Text(
                                                     text = when (days) {
@@ -593,13 +597,13 @@ private fun TimePolicyDialog(
     onDismiss: () -> Unit,
     onSave: (String?, Int) -> Unit,
 ) {
-    var zone by remember(watch.address) {
+    var zone by rememberSaveable(watch.address) {
         mutableStateOf(watch.timeZoneId?.takeIf { it.isNotBlank() } ?: "system")
     }
-    var offsetInput by remember(watch.address) {
+    var offsetInput by rememberSaveable(watch.address) {
         mutableStateOf(formatOffsetInput(watch.offsetSeconds))
     }
-    var validationMessage by remember { mutableStateOf<String?>(null) }
+    var validationMessage by rememberSaveable(watch.address) { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Time policy: ${watch.name}") },

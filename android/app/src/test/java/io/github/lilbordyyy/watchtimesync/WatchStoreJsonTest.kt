@@ -3,7 +3,9 @@ package io.github.lilbordyyy.watchtimesync
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 import io.github.lilbordyyy.watchtimesync.data.WatchStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WatchStoreJsonTest {
@@ -121,5 +123,48 @@ class WatchStoreJsonTest {
         assertNull(cleaned.timeZoneId)
         assertNull(cleaned.stalenessReminderDays)
         assertEquals(emptyList<WatchDriftSample>(), cleaned.driftHistory)
+    }
+
+    @Test
+    fun filtersNonFiniteDriftSamplesAndTogglesSkipNextDriftSampleOnPolicyChangeAndSync() {
+        val watch = SavedWatch(
+            address = "AA:BB",
+            name = "CTS Watch",
+            driverId = "cts",
+            timeZoneId = "UTC",
+            offsetSeconds = 0,
+            driftHistory = listOf(
+                WatchDriftSample("2026-01-01T00:00:00Z", Double.NaN),
+                WatchDriftSample("2026-01-01T00:01:00Z", Double.NEGATIVE_INFINITY),
+                WatchDriftSample("2026-01-01T00:02:00Z", 2.0),
+            ),
+        )
+        // encodeWatches must not throw JSONException on NaN/Infinity.
+        val encoded = WatchStore.encodeWatches(listOf(watch))
+        val parsed = WatchStore.parseWatches(encoded).single()
+        assertEquals(1, parsed.driftHistory.size)
+        assertEquals(2.0, parsed.driftHistory.single().driftSeconds, 0.001)
+
+        val unchanged = WatchStore.applyTimePolicyUpdate(listOf(parsed), "aa:bb", "UTC", 0).single()
+        assertFalse(unchanged.skipNextDriftSample)
+
+        val changed = WatchStore.applyTimePolicyUpdate(listOf(parsed), "aa:bb", "Asia/Tokyo", 60).single()
+        assertTrue(changed.skipNextDriftSample)
+
+        val afterBadAppend = WatchStore.appendDriftSample(
+            listOf(changed),
+            "aa:bb",
+            WatchDriftSample("2026-01-02T00:00:00Z", Double.NaN),
+        ).single()
+        assertEquals(1, afterBadAppend.driftHistory.size)
+
+        val afterSync = WatchStore.applySyncResult(
+            listOf(afterBadAppend),
+            "aa:bb",
+            "2026-01-02T00:00:00Z",
+            driftSample = WatchDriftSample("2026-01-02T00:00:00Z", Double.POSITIVE_INFINITY),
+        ).single()
+        assertFalse(afterSync.skipNextDriftSample)
+        assertEquals(1, afterSync.driftHistory.size)
     }
 }

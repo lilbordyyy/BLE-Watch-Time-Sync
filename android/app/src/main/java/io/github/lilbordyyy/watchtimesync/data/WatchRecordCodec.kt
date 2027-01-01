@@ -1,5 +1,7 @@
 package io.github.lilbordyyy.watchtimesync.data
 
+import io.github.lilbordyyy.watchtimesync.MAX_OFFSET_SECONDS
+import io.github.lilbordyyy.watchtimesync.MIN_OFFSET_SECONDS
 import io.github.lilbordyyy.watchtimesync.WatchDriftSample
 import io.github.lilbordyyy.watchtimesync.ble.SavedWatch
 
@@ -14,7 +16,9 @@ fun decodeWatchRecord(record: Map<String, Any?>): SavedWatch? {
         ?.takeIf { it > 0 }
     val companionPresenceEnabled = record["companionPresenceEnabled"] as? Boolean ?: false
     val timeZoneId = (record["timeZoneId"] as? String)?.takeIf { it.isNotBlank() }
-    val offsetSeconds = (record["offsetSeconds"] as? Number)?.toInt() ?: 0
+    val offsetSeconds = ((record["offsetSeconds"] as? Number)?.toInt() ?: 0)
+        .coerceIn(MIN_OFFSET_SECONDS, MAX_OFFSET_SECONDS)
+    val skipNextDriftSample = record["skipNextDriftSample"] as? Boolean ?: false
     val rawHistory = record["driftHistory"] as? List<*>
     val driftHistory = rawHistory?.mapNotNull { entry ->
         val sampleMap = entry as? Map<*, *> ?: return@mapNotNull null
@@ -41,6 +45,7 @@ fun decodeWatchRecord(record: Map<String, Any?>): SavedWatch? {
         timeZoneId = timeZoneId,
         offsetSeconds = offsetSeconds,
         driftHistory = driftHistory,
+        skipNextDriftSample = skipNextDriftSample,
     )
 }
 
@@ -55,17 +60,21 @@ fun encodeWatchRecord(watch: SavedWatch): Map<String, Any> = buildMap {
     put("companionPresenceEnabled", watch.companionPresenceEnabled)
     put("timeZoneId", watch.timeZoneId.orEmpty())
     put("offsetSeconds", watch.offsetSeconds)
+    put("skipNextDriftSample", watch.skipNextDriftSample)
     put(
         "driftHistory",
-        watch.driftHistory.takeLast(MAX_DRIFT_SAMPLES).map { sample ->
-            buildMap<String, Any> {
-                put("timestampIso", sample.timestampIso)
-                put("driftSeconds", sample.driftSeconds)
-                sample.elapsedSinceLastSyncSeconds?.takeIf { it > 0L }?.let {
-                    put("elapsedSinceLastSyncSeconds", it)
+        watch.driftHistory
+            .filter { it.driftSeconds.isFinite() }
+            .takeLast(MAX_DRIFT_SAMPLES)
+            .map { sample ->
+                buildMap<String, Any> {
+                    put("timestampIso", sample.timestampIso)
+                    put("driftSeconds", sample.driftSeconds)
+                    sample.elapsedSinceLastSyncSeconds?.takeIf { it > 0L }?.let {
+                        put("elapsedSinceLastSyncSeconds", it)
+                    }
                 }
-            }
-        },
+            },
     )
 }
 
@@ -84,6 +93,7 @@ fun mergeWatch(existing: SavedWatch, incoming: SavedWatch): SavedWatch {
         timeZoneId = incoming.timeZoneId ?: existing.timeZoneId,
         offsetSeconds = if (incoming.offsetSeconds == 0) existing.offsetSeconds else incoming.offsetSeconds,
         driftHistory = incoming.driftHistory.ifEmpty { existing.driftHistory }.takeLast(MAX_DRIFT_SAMPLES),
+        skipNextDriftSample = incoming.skipNextDriftSample || existing.skipNextDriftSample,
     )
 }
 

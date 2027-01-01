@@ -119,9 +119,43 @@ class SyncAutomationPolicyTest {
         val disabled = old.copy(address = "AA:BB:CC:DD:EE:03", stalenessReminderDays = null)
         val neverSynced = old.copy(address = "AA:BB:CC:DD:EE:04", lastSyncedIso = null)
         assertEquals(listOf(old), findStaleWatches(listOf(old, fresh, disabled, neverSynced), now))
+        val unsyncable = old.copy(address = "AA:BB:CC:DD:EE:05", driverId = "pending_watch")
+        assertEquals(
+            listOf(old),
+            findStaleWatches(listOf(old, unsyncable), now) { it.driverId != "pending_watch" },
+        )
         assertTrue(shouldPostStalenessReminder(old, now, null))
         assertFalse(shouldPostStalenessReminder(old, now, now - 60))
         assertTrue(shouldPostStalenessReminder(old, now, now - 25 * 60 * 60))
+    }
+
+    @Test
+    fun notificationCooldownIsNotConsumedWhenPostingFailsWhileBaselineUpdates() {
+        val previous = SyncTriggerState(
+            timezoneAlertsEnabled = true,
+            lastTimezoneNotificationEpochSeconds = 1_000L,
+            lastTimezoneId = "Europe/London",
+            lastUtcOffsetSeconds = 0,
+            lastDaylightSavings = false,
+        )
+        val result = evaluateTimeChangeTrigger(
+            action = ACTION_TIMEZONE_CHANGED,
+            state = previous,
+            nowEpochSeconds = now,
+            timezoneId = "Europe/Paris",
+            utcOffsetSeconds = 3_600,
+            daylightSaving = false,
+        )
+        assertTrue(result.shouldNotify)
+
+        val failedPostState = TimeChangeSyncReceiver.applyNotificationPostOutcome(previous, result, posted = false)
+        assertEquals(1_000L, failedPostState.lastTimezoneNotificationEpochSeconds)
+        assertEquals("Europe/Paris", failedPostState.lastTimezoneId)
+        assertEquals(3_600, failedPostState.lastUtcOffsetSeconds)
+        assertEquals(now, failedPostState.lastTimezoneChangeEpochSeconds)
+
+        val succeededPostState = TimeChangeSyncReceiver.applyNotificationPostOutcome(previous, result, posted = true)
+        assertEquals(now, succeededPostState.lastTimezoneNotificationEpochSeconds)
     }
 
     @Test

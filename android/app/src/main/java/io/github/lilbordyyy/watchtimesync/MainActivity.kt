@@ -1,6 +1,10 @@
 package io.github.lilbordyyy.watchtimesync
 
 import android.Manifest
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.le.ScanResult
+import android.companion.AssociationInfo
+import android.companion.CompanionDeviceManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -10,6 +14,7 @@ import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcelable
 import android.service.quicksettings.TileService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -38,14 +43,21 @@ class MainActivity : ComponentActivity() {
     private var pendingSyncAll = false
     private var pendingCtsServerStart = false
     private var pendingCompanionWatchAddress: String? = null
+    private var handledCompanionAssociationAddress: String? = null
 
     private val companionAssociationLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        val address = pendingCompanionWatchAddress?.uppercase()
+        val fallbackAddress = pendingCompanionWatchAddress?.uppercase()
         pendingCompanionWatchAddress = null
+        val address = extractAssociatedDeviceAddress(result.data) ?: fallbackAddress
         if (address == null) return@registerForActivityResult
         if (result.resultCode == RESULT_OK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (handledCompanionAssociationAddress == address) {
+                handledCompanionAssociationAddress = null
+                return@registerForActivityResult
+            }
+            handledCompanionAssociationAddress = address
             try {
                 CompanionDeviceHelper.startObserving(this, address)
                 viewModel.updateCompanionPresenceByAddress(address, true)
@@ -60,6 +72,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.notifyAutomationError(exception.message ?: "Companion presence is unavailable")
             }
         } else {
+            handledCompanionAssociationAddress = null
             viewModel.updateCompanionPresenceByAddress(address, false)
         }
     }
@@ -128,7 +141,7 @@ class MainActivity : ComponentActivity() {
                     onSyncWatch = { watch -> viewModel.syncWatch(watch) },
                     onInspectWatch = { watch -> viewModel.inspectWatch(watch) },
                     onRemoveWatch = { watch ->
-                        if (viewModel.uiState.value.syncState.isBusy) return@MainScreen
+                        if (!viewModel.removeWatch(watch)) return@MainScreen
                         val appContext = applicationContext
                         lifecycleScope.launch(Dispatchers.IO) {
                             SyncTriggerStore(appContext).removeStalenessReminder(watch.address)
@@ -146,7 +159,6 @@ class MainActivity : ComponentActivity() {
                                 viewModel.notifyAutomationError(exception.message ?: "Could not remove companion association")
                             }
                         }
-                        viewModel.removeWatch(watch)
                     },
                     onTimezoneAlertsChanged = { enabled ->
                         viewModel.setTimezoneAlertsEnabled(enabled)
@@ -319,6 +331,11 @@ class MainActivity : ComponentActivity() {
             viewModel.notifyAutomationError("Grant Bluetooth permissions before associating a watch")
             return
         }
+        if (pendingCompanionWatchAddress != null) {
+            viewModel.notifyAutomationError("Another companion association is already in progress")
+            return
+        }
+        handledCompanionAssociationAddress = null
         pendingCompanionWatchAddress = normalizedAddress
         try {
             CompanionDeviceHelper.associate(
@@ -326,26 +343,40 @@ class MainActivity : ComponentActivity() {
                 watch = watch.copy(address = normalizedAddress),
                 onChooserIntent = ::launchCompanionChooser,
                 onAssociationFailure = { message ->
-                    pendingCompanionWatchAddress = null
-                    viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
-                    viewModel.notifyAutomationError(message)
-                },
-                onAssociationCreated = {
                     runOnUiThread {
+                        if (isDestroyed || isFinishing) return@runOnUiThread
+                        pendingCompanionWatchAddress = null
+                        handledCompanionAssociationAddress = null
+                        viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
+                        viewModel.notifyAutomationError(message)
+                    }
+                },
+                onAssociationCreated = { associationInfo ->
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing) return@runOnUiThread
+                        val associatedAddress = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            associationInfo.deviceMacAddress?.toString()?.uppercase()
+                        } else {
+                            null
+                        } ?: normalizedAddress
                         if (pendingCompanionWatchAddress == normalizedAddress) {
                             pendingCompanionWatchAddress = null
                         }
+                        if (handledCompanionAssociationAddress == associatedAddress) {
+                            return@runOnUiThread
+                        }
+                        handledCompanionAssociationAddress = associatedAddress
                         try {
-                            CompanionDeviceHelper.startObserving(this, normalizedAddress)
-                            viewModel.updateCompanionPresenceByAddress(normalizedAddress, true)
+                            CompanionDeviceHelper.startObserving(this, associatedAddress)
+                            viewModel.updateCompanionPresenceByAddress(associatedAddress, true)
                         } catch (exception: SecurityException) {
-                            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
+                            viewModel.updateCompanionPresenceByAddress(associatedAddress, false)
                             viewModel.notifyAutomationError(exception.message ?: "Could not observe this watch")
                         } catch (exception: IllegalArgumentException) {
-                            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
+                            viewModel.updateCompanionPresenceByAddress(associatedAddress, false)
                             viewModel.notifyAutomationError(exception.message ?: "Watch association was not found")
                         } catch (exception: IllegalStateException) {
-                            viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
+                            viewModel.updateCompanionPresenceByAddress(associatedAddress, false)
                             viewModel.notifyAutomationError(exception.message ?: "Companion presence is unavailable")
                         }
                     }
@@ -360,6 +391,25 @@ class MainActivity : ComponentActivity() {
             viewModel.updateCompanionPresenceByAddress(normalizedAddress, false)
             viewModel.notifyAutomationError(exception.message ?: "Companion association failed")
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractAssociatedDeviceAddress(data: Intent?): String? {
+        if (data == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            data.getParcelableExtra(CompanionDeviceManager.EXTRA_ASSOCIATION, AssociationInfo::class.java)
+                ?.deviceMacAddress
+                ?.toString()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { return it.uppercase() }
+        }
+        val extra = data.getParcelableExtra<Parcelable>(CompanionDeviceManager.EXTRA_DEVICE)
+        val rawAddress = when (extra) {
+            is ScanResult -> extra.device?.address
+            is BluetoothDevice -> extra.address
+            else -> null
+        }
+        return rawAddress?.takeIf { it.isNotBlank() }?.uppercase()
     }
 
     private fun launchCompanionChooser(sender: IntentSender) {

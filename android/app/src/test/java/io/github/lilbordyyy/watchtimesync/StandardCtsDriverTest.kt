@@ -101,10 +101,24 @@ class StandardCtsDriverTest {
     @Test
     fun decodeTimePayloadRejectsInvalidLengthAndZeroMonthOrDay() {
         assertTrue(runCatching { StandardCtsDriver.decodeTimePayload(ByteArray(9)) }.exceptionOrNull() is IllegalArgumentException)
+        val zeroYear = byteArrayOf(0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01)
+        val year1581 = byteArrayOf(0x2D, 0x06, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01)
         val zeroMonth = byteArrayOf(0xEA.toByte(), 0x07, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01)
         val zeroDay = byteArrayOf(0xEA.toByte(), 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01)
+        assertTrue(runCatching { StandardCtsDriver.decodeTimePayload(zeroYear) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { StandardCtsDriver.decodeTimePayload(year1581) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(runCatching { StandardCtsDriver.decodeTimePayload(zeroMonth) }.isFailure)
         assertTrue(runCatching { StandardCtsDriver.decodeTimePayload(zeroDay) }.isFailure)
+    }
+
+    @Test
+    fun calculateDriftSecondsHandlesOver300YearDeltaWithoutOverflow() {
+        val now = ZonedDateTime.of(2026, 5, 13, 14, 30, 45, 0, ZoneOffset.UTC)
+        val farFuture = ZonedDateTime.of(2400, 5, 13, 14, 30, 45, 500_000_000, ZoneOffset.UTC)
+        val payload = driver.encodeTimePayload(farFuture)
+        val drift = StandardCtsDriver.calculateDriftSeconds(payload, now)
+        assertTrue(drift.isFinite())
+        assertTrue(drift > 300.0 * 365.0 * 86_400.0)
     }
 
     @Test

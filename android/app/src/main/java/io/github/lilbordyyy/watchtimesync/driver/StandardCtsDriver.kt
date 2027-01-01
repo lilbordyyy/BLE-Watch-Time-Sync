@@ -38,6 +38,7 @@ class StandardCtsDriver : WatchDriver {
         fun decodeTimePayload(payload: ByteArray): LocalDateTime {
             require(payload.size == 10) { "CTS Current Time payload must be 10 bytes, got ${payload.size}" }
             val year = (payload[0].toInt() and 0xFF) or ((payload[1].toInt() and 0xFF) shl 8)
+            require(year in 1582..9999) { "CTS year must be in 1582..9999, got $year" }
             return LocalDateTime.of(
                 year,
                 payload[2].toInt() and 0xFF,
@@ -49,8 +50,10 @@ class StandardCtsDriver : WatchDriver {
             )
         }
 
-        fun calculateDriftSeconds(payload: ByteArray, now: ZonedDateTime): Double =
-            Duration.between(now.toLocalDateTime(), decodeTimePayload(payload)).toNanos() / 1_000_000_000.0
+        fun calculateDriftSeconds(payload: ByteArray, now: ZonedDateTime): Double {
+            val delta = Duration.between(now.toLocalDateTime(), decodeTimePayload(payload))
+            return delta.seconds + delta.nano / 1_000_000_000.0
+        }
 
         fun encodeLocalTimeInfo(now: ZonedDateTime): ByteArray =
             CtsLocalTimeInfo.from(now).encode()

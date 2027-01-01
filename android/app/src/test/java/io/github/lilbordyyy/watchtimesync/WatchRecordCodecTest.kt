@@ -57,4 +57,45 @@ class WatchRecordCodecTest {
         assertTrue(enabled.companionPresenceEnabled)
         assertFalse(applyCompanionPresenceUpdate(listOf(enabled), watch.address, false).single().companionPresenceEnabled)
     }
+
+    @Test
+    fun clampsOutOfRangeOffsetAndPreservesSkipNextDriftSample() {
+        val decoded = decodeWatchRecord(
+            mapOf(
+                "address" to "AA:BB:CC:DD:EE:01",
+                "name" to "Tank T2",
+                "offsetSeconds" to 99_999,
+                "skipNextDriftSample" to true,
+            ),
+        )!!
+        assertEquals(MAX_OFFSET_SECONDS, decoded.offsetSeconds)
+        assertTrue(decoded.skipNextDriftSample)
+
+        val decodedLow = decodeWatchRecord(
+            mapOf(
+                "address" to "AA:BB:CC:DD:EE:02",
+                "offsetSeconds" to -99_999,
+            ),
+        )!!
+        assertEquals(MIN_OFFSET_SECONDS, decodedLow.offsetSeconds)
+        assertFalse(decodedLow.skipNextDriftSample)
+
+        val merged = mergeWatch(decoded, decoded.copy(skipNextDriftSample = false))
+        assertTrue(merged.skipNextDriftSample)
+
+        val encoded = encodeWatchRecord(
+            decoded.copy(
+                driftHistory = listOf(
+                    WatchDriftSample("2026-01-01T00:00:00Z", Double.NaN),
+                    WatchDriftSample("2026-01-01T00:01:00Z", Double.POSITIVE_INFINITY),
+                    WatchDriftSample("2026-01-01T00:02:00Z", 1.5),
+                ),
+            ),
+        )
+        assertEquals(true, encoded["skipNextDriftSample"])
+        @Suppress("UNCHECKED_CAST")
+        val history = encoded["driftHistory"] as List<Map<String, Any>>
+        assertEquals(1, history.size)
+        assertEquals(1.5, history.single()["driftSeconds"])
+    }
 }

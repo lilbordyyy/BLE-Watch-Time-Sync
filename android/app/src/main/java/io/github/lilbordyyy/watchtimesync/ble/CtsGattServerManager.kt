@@ -85,7 +85,7 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
     private fun createGattCallback(serverProvider: () -> BluetoothGattServer?): BluetoothGattServerCallback =
         object : BluetoothGattServerCallback() {
             override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-                if (!profile.status.value.isRunning) return
+                if (!isServerCallbackActive(serverProvider() === gattServer, profile.status.value.isRunning)) return
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> coordinator.onConnected(device)
                     BluetoothProfile.STATE_DISCONNECTED -> coordinator.onDisconnected(device)
@@ -114,7 +114,7 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
                 offset: Int,
                 characteristic: BluetoothGattCharacteristic,
             ) {
-                if (!profile.status.value.isRunning) return
+                if (!isServerCallbackActive(serverProvider() === gattServer, profile.status.value.isRunning)) return
                 val knownCharacteristic = characteristic.uuid == StandardCtsDriver.CHAR_UUID ||
                     characteristic.uuid == StandardCtsDriver.LOCAL_TIME_INFO_CHAR_UUID ||
                     (
@@ -136,7 +136,7 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
                 offset: Int,
                 descriptor: BluetoothGattDescriptor,
             ) {
-                if (!profile.status.value.isRunning) return
+                if (!isServerCallbackActive(serverProvider() === gattServer, profile.status.value.isRunning)) return
                 val knownDescriptor = descriptor.uuid == CtsGattServerProfile.CCCD_UUID &&
                     descriptor.characteristic?.uuid == StandardCtsDriver.CHAR_UUID
                 val value = if (knownDescriptor) coordinator.readCccd(device, offset) else null
@@ -157,7 +157,7 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
                 offset: Int,
                 value: ByteArray?,
             ) {
-                if (!profile.status.value.isRunning) return
+                if (!isServerCallbackActive(serverProvider() === gattServer, profile.status.value.isRunning)) return
                 val knownDescriptor = descriptor.uuid == CtsGattServerProfile.CCCD_UUID &&
                     descriptor.characteristic?.uuid == StandardCtsDriver.CHAR_UUID
                 val valid = knownDescriptor && !preparedWrite && value != null &&
@@ -182,34 +182,12 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
                 offset: Int,
                 value: ByteArray?,
             ) {
-                if (!profile.status.value.isRunning) return
+                if (!isServerCallbackActive(serverProvider() === gattServer, profile.status.value.isRunning)) return
                 if (responseNeeded) {
                     sendResponse(device, requestId, BluetoothGatt.GATT_WRITE_NOT_PERMITTED, offset, null)
                 }
             }
         }
-
-    private val transportAdvertiseCallback = object : AdvertiseCallback() {
-        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
-            synchronized(lifecycleLock) {
-                if (advertiseCallback === this && profile.status.value.isRunning) {
-                    profile.setAdvertising(true, "Running and advertising")
-                }
-            }
-        }
-
-        override fun onStartFailure(errorCode: Int) {
-            synchronized(lifecycleLock) {
-                if (advertiseCallback === this) {
-                    advertiseCallback = null
-                    advertiser = null
-                    if (profile.status.value.isRunning) {
-                        profile.setAdvertising(false, "Running without advertising (error $errorCode)")
-                    }
-                }
-            }
-        }
-    }
 
     override fun start(advertise: Boolean) {
         synchronized(lifecycleLock) {
@@ -284,10 +262,12 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
 
     override fun setReferenceTimeInfoEnabled(enabled: Boolean) {
         synchronized(lifecycleLock) {
+            if (profile.status.value.referenceTimeInfoEnabled == enabled) return
             profile.setReferenceTimeInfoEnabled(enabled)
             val server = gattServer ?: return
             try {
                 server.clearServices()
+                profile.clearSubscriptions()
                 if (!server.addService(createService())) {
                     handleToggleAddServiceFailure(stopServer = { stop() }, profile = profile)
                 }
@@ -369,10 +349,31 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
             .addServiceUuid(ParcelUuid(StandardCtsDriver.SERVICE_UUID))
             .setIncludeDeviceName(false)
             .build()
+        val callback = object : AdvertiseCallback() {
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+                synchronized(lifecycleLock) {
+                    if (advertiseCallback === this && profile.status.value.isRunning) {
+                        profile.setAdvertising(true, "Running and advertising")
+                    }
+                }
+            }
+
+            override fun onStartFailure(errorCode: Int) {
+                synchronized(lifecycleLock) {
+                    if (advertiseCallback === this) {
+                        advertiseCallback = null
+                        advertiser = null
+                        if (profile.status.value.isRunning) {
+                            profile.setAdvertising(false, "Running without advertising (error $errorCode)")
+                        }
+                    }
+                }
+            }
+        }
         advertiser = leAdvertiser
-        advertiseCallback = transportAdvertiseCallback
+        advertiseCallback = callback
         try {
-            leAdvertiser.startAdvertising(settings, data, transportAdvertiseCallback)
+            leAdvertiser.startAdvertising(settings, data, callback)
         } catch (_: SecurityException) {
             advertiser = null
             advertiseCallback = null
@@ -406,6 +407,9 @@ internal class CtsGattServerManager(private val context: Context) : CtsServerCon
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     companion object {
+        internal fun isServerCallbackActive(isActiveServer: Boolean, isRunning: Boolean): Boolean =
+            isActiveServer && isRunning
+
         internal fun handleToggleAddServiceFailure(
             stopServer: () -> Unit,
             profile: CtsGattServerProfile,

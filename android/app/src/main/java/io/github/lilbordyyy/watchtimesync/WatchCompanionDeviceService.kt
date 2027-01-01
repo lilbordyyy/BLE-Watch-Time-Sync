@@ -94,6 +94,8 @@ class WatchCompanionDeviceService : CompanionDeviceService() {
                             nowProvider = nowProv,
                             timeZoneId = tzId,
                             offsetSeconds = offSec,
+                            waitForLock = true,
+                            allowInteractiveBind = false,
                             onDriftSample = onDrift,
                         )
                     },

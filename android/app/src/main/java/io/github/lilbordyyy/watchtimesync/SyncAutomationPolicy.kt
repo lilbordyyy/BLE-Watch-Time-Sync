@@ -84,10 +84,11 @@ fun evaluateTimeChangeTrigger(
 fun findStaleWatches(
     watches: List<SavedWatch>,
     nowEpochSeconds: Long,
+    canWriteSafely: (SavedWatch) -> Boolean = { true },
 ): List<SavedWatch> = watches.filter { watch ->
     val days = watch.stalenessReminderDays
     val lastSynced = watch.lastSyncedIso?.toEpochSecondsOrNull()
-    days != null && days > 0 && lastSynced != null &&
+    canWriteSafely(watch) && days != null && days > 0 && lastSynced != null &&
         nowEpochSeconds - lastSynced >= days.toLong() * SECONDS_PER_DAY
 }
 
