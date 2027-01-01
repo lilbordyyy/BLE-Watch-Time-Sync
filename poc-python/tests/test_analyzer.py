@@ -1021,3 +1021,92 @@ def test_analyze_snoop_packets_rejects_non_finite_tolerance() -> None:
     for bad in (float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ValueError, match="finite"):
             analyze_snoop_packets(parsed, tolerance_seconds=bad)
+
+
+def test_window_plan_boundaries_rollovers_regex_chars_and_wide_tolerance() -> None:
+    tz_plus_6 = timezone(timedelta(hours=6))
+    dt_y2000 = datetime(2000, 1, 1, 0, 0, 0, tzinfo=UTC)
+    dt_month_end = datetime(2026, 1, 31, 23, 59, 59, tzinfo=UTC)
+    dt_month_next = datetime(2026, 2, 1, 0, 0, 1, tzinfo=UTC)
+    dt_hi16_lo = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=(27433 << 16) - 1)
+    dt_hi16_hi = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=(27433 << 16))
+    dt_2056 = datetime(2056, 8, 8, 8, 8, 8, tzinfo=UTC)
+
+    # Order intentionally jumps across months/years to exercise window cache invalidation.
+    raw = b"".join(
+        [
+            _header(),
+            _record(
+                _acl_frame(
+                    _att_write(
+                        0x0011,
+                        b".*+?[](){}^$|\\"
+                        + KospetT2Driver().encode_time_payload(dt_month_end.astimezone(tz_plus_6)),
+                    )
+                ),
+                0,
+                dt_month_end,
+            ),
+            _record(
+                _acl_frame(_att_write(0x0012, b"2000-01-01T00:00:00Z")),
+                0,
+                dt_y2000,
+            ),
+            _record(
+                _acl_frame(
+                    _att_write(
+                        0x0013,
+                        StandardCtsDriver().encode_time_payload(
+                            dt_month_next.astimezone(tz_plus_6)
+                        ),
+                    )
+                ),
+                0,
+                dt_month_next,
+            ),
+            _record(
+                _acl_frame(_att_write(0x0014, struct.pack("<I", int(dt_hi16_lo.timestamp())))),
+                0,
+                dt_hi16_lo,
+            ),
+            _record(
+                _acl_frame(_att_write(0x0015, struct.pack(">I", int(dt_hi16_hi.timestamp())))),
+                0,
+                dt_hi16_hi,
+            ),
+            _record(
+                _acl_frame(_att_write(0x0016, StandardCtsDriver().encode_time_payload(dt_2056))),
+                0,
+                dt_2056,
+            ),
+        ]
+    )
+
+    parsed = parse_btsnoop_bytes_with_gatt(raw)
+
+    # Default narrow window (fast needle + prefilter path)
+    narrow = analyze_snoop_packets(parsed)
+    assert {c.handle for c in narrow.candidates} == {
+        0x0011,
+        0x0012,
+        0x0013,
+        0x0014,
+        0x0015,
+        0x0016,
+    }
+
+    # Explicit -12:00 at 2000-01-01Z (empty wall-time ym_range) still matches explicit-TZ ISO-8601
+    at_min_year = analyze_snoop_packets(parsed, tz_offset_minutes=-720, tolerance_seconds=60.0)
+    assert 0x0012 in {c.handle for c in at_min_year.candidates}
+
+    # Wide tolerance (> 6 months) exercises fallback byte-scan path and matches all 6 packets
+    wide = analyze_snoop_packets(parsed, tolerance_seconds=25_000_000.0)
+    assert {c.handle for c in wide.candidates} == {
+        0x0011,
+        0x0012,
+        0x0013,
+        0x0014,
+        0x0015,
+        0x0016,
+    }
+
