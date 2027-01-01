@@ -410,7 +410,7 @@ async def test_sm_fit_dom3_live_sync_resamples_time_after_timezone_ack(
         ]
     )
     payload = await driver.sync(client, None, sleeper=fake_sleep, timeout=1.0, identity_timeout=1.0)
-    expected = datetime(2026, 12, 21, 21, 30, 44, 0, tzinfo=tz_plus_6)
+    expected = datetime(2026, 12, 21, 21, 30, 44, 0, tzinfo=tz_plus_6).astimezone()
     assert sleeps == [pytest.approx(0.4)]
     assert driver.last_synced_at == expected
     assert payload == driver.encode_time_payload(expected)
