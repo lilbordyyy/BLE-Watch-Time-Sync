@@ -142,3 +142,65 @@ def test_apply_time_policy_rejects_overflow_offset() -> None:
     base = datetime(2026, 5, 13, 14, 30, 45, tzinfo=UTC)
     with pytest.raises(ValueError, match="Offset seconds out of range"):
         apply_time_policy(base, UTC, 10**12)
+
+
+def test_align_to_second_boundary_dst_fallback_early_and_delayed_wakeup() -> None:
+    eastern = _UsEastern2026()
+
+    async def noop_sleep(_delay: float) -> None:
+        return None
+
+    # Early wakeup 1 ms before DST fall-back must still advance to 01:00:00 EST (fold=1).
+    before_fall = datetime(2026, 11, 1, 1, 59, 59, 500_000, tzinfo=eastern, fold=0)
+    early_wakeup = datetime(2026, 11, 1, 1, 59, 59, 999_000, tzinfo=eastern, fold=0)
+    early_aligned = asyncio.run(
+        align_to_second_boundary(
+            before_fall,
+            sleeper=noop_sleep,
+            now_provider=lambda: early_wakeup,
+        )
+    )
+    assert early_aligned.astimezone(UTC) == datetime(2026, 11, 1, 6, 0, 0, tzinfo=UTC)
+    assert (early_aligned.hour, early_aligned.minute, early_aligned.second, early_aligned.fold) == (
+        1,
+        0,
+        0,
+        1,
+    )
+
+    # Delayed wakeup crossing fall-back must use the later EST instant, not stale EDT target.
+    before_end = datetime(2026, 11, 1, 1, 59, 58, 500_000, tzinfo=eastern, fold=0)
+    delayed_wakeup = datetime(2026, 11, 1, 1, 0, 1, 200_000, tzinfo=eastern, fold=1)
+    delayed_aligned = asyncio.run(
+        align_to_second_boundary(
+            before_end,
+            sleeper=noop_sleep,
+            now_provider=lambda: delayed_wakeup,
+        )
+    )
+    assert delayed_aligned.astimezone(UTC) == datetime(2026, 11, 1, 6, 0, 1, tzinfo=UTC)
+    assert (
+        delayed_aligned.hour,
+        delayed_aligned.minute,
+        delayed_aligned.second,
+        delayed_aligned.fold,
+    ) == (1, 0, 1, 1)
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        asyncio.run(
+            align_to_second_boundary(
+                before_fall,
+                sleeper=noop_sleep,
+                now_provider=lambda: datetime(2026, 11, 1, 1, 0, 1),
+            )
+        )
+
+
+def test_resolve_timezone_blank_and_format_drift_rejects_non_finite() -> None:
+    system_offset = offset_seconds(resolve_timezone("system"))
+    assert offset_seconds(resolve_timezone("")) == system_offset
+    assert offset_seconds(resolve_timezone("   ")) == system_offset
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="finite"):
+            format_drift(bad)

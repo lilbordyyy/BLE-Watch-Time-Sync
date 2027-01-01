@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from typing import Any
@@ -10,8 +11,8 @@ ZoneInfo: Any = None
 
 
 def resolve_timezone(time_zone: str | None = None) -> tzinfo:
-    """Resolve a fixed UTC offset or IANA timezone; None and 'system' use local time."""
-    if time_zone is None or time_zone.strip().lower() == "system":
+    """Resolve a fixed UTC offset or IANA timezone; None, blank, or 'system' use local time."""
+    if time_zone is None or not time_zone.strip() or time_zone.strip().lower() == "system":
         return datetime.now().astimezone().tzinfo or UTC
     value = time_zone.strip()
     try:
@@ -90,19 +91,23 @@ async def align_to_second_boundary(
         import asyncio
 
         sleeper = asyncio.sleep
-    target = (
-        value.astimezone(UTC).replace(microsecond=0) + timedelta(seconds=1)
-    ).astimezone(value.tzinfo)
+    target_utc = value.astimezone(UTC).replace(microsecond=0) + timedelta(seconds=1)
+    target = target_utc.astimezone(value.tzinfo)
     await sleeper(delay)
     if now_provider is not None:
-        after = now_provider().replace(microsecond=0)
-        if after > target:
-            return after
+        after = now_provider()
+        if after.tzinfo is None:
+            raise ValueError("now_provider must return a timezone-aware datetime")
+        after_utc = after.astimezone(UTC).replace(microsecond=0)
+        if after_utc > target_utc:
+            return after_utc.astimezone(after.tzinfo)
     return target
 
 
 def format_drift(seconds: float) -> str:
     """Format signed drift, where positive means the watch is fast."""
+    if not math.isfinite(seconds):
+        raise ValueError("Drift must be finite")
     if abs(seconds) < 0.05:
         return "0.0s"
     direction = "fast" if seconds > 0 else "slow"

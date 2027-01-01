@@ -276,10 +276,15 @@ class SmFitDom3Driver(WatchDriver):
                 active_session = extract_session_id(reply, fallback_id=random_id)
 
             self.last_session_id = active_session
-            synced_dt = (
-                now_provider()
+            effective_now_provider = (
+                now_provider
                 if now_provider is not None
-                else (datetime.now().astimezone() if dt is None else dt)
+                else ((lambda: datetime.now().astimezone()) if dt is None else None)
+            )
+            synced_dt = (
+                effective_now_provider()
+                if effective_now_provider is not None
+                else (dt if dt is not None else datetime.now().astimezone())
             )
             tz_frame = self.encode_timezone_payload(synced_dt)
 
@@ -291,13 +296,13 @@ class SmFitDom3Driver(WatchDriver):
             if tz_reply.is_nack:
                 raise RuntimeError("Watch rejected TIME_ZONE command (NACK)")
 
-            if now_provider is not None:
-                synced_dt = now_provider()
+            if effective_now_provider is not None:
+                synced_dt = effective_now_provider()
             if align_second and self.align_to_second_boundary:
                 synced_dt = await align_to_second_boundary(
                     synced_dt,
                     sleeper=effective_sleeper,
-                    now_provider=now_provider,
+                    now_provider=effective_now_provider,
                 )
             time_frame = self.encode_time_payload(synced_dt)
             time_reply = await self._write_and_await_reply(

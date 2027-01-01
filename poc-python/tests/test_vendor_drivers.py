@@ -371,3 +371,46 @@ async def test_integer_second_drivers_align_to_next_second_without_sleeping() ->
     assert sleeps == [pytest.approx(0.25)]
     assert dom3.last_synced_at == expected_dt
     assert d_payload == dom3.encode_time_payload(expected_dt)
+
+
+async def test_sm_fit_dom3_live_sync_resamples_time_after_timezone_ack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ble_watch_timesync.drivers import sm_fit_dom3
+
+    tz_plus_6 = timezone(timedelta(hours=6))
+    # 1st call before TIME_ZONE write, 2nd call after TIME_ZONE ACK, 3rd call after alignment sleep.
+    clock_samples = iter(
+        [
+            datetime(2026, 12, 21, 21, 30, 40, 100_000, tzinfo=tz_plus_6),
+            datetime(2026, 12, 21, 21, 30, 43, 600_000, tzinfo=tz_plus_6),
+            datetime(2026, 12, 21, 21, 30, 44, 5_000, tzinfo=tz_plus_6),
+        ]
+    )
+
+    class _FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            sample = next(clock_samples)
+            return sample if tz is None else sample.astimezone(tz)
+
+    monkeypatch.setattr(sm_fit_dom3, "datetime", _FakeDatetime)
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    driver = SmFitDom3Driver()
+    client = _FakeBleClient(
+        responses=[
+            [_reply_frame(0x03, 0x01, 0x20, data=b"\x00\x00\x00\x42")],
+            [_reply_frame(0x02, 0x02, 0x00)],
+            [_reply_frame(0x02, 0x01, 0x00)],
+        ]
+    )
+    payload = await driver.sync(client, None, sleeper=fake_sleep, timeout=1.0, identity_timeout=1.0)
+    expected = datetime(2026, 12, 21, 21, 30, 44, 0, tzinfo=tz_plus_6).astimezone()
+    assert sleeps == [pytest.approx(0.4)]
+    assert driver.last_synced_at == expected
+    assert payload == driver.encode_time_payload(expected)
