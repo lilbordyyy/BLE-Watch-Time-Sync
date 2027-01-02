@@ -18,7 +18,7 @@
 
 </div>
 
-Sync the clock on your Bluetooth smartwatch straight from your Android phone. No cloud accounts, no vendor apps, and zero internet access.
+I built this because I got tired of vendor companion apps just to fix clock drift on my Bluetooth smartwatches. It syncs straight from Android with zero accounts and zero internet permission.
 
 ## Highlights
 
@@ -128,7 +128,7 @@ Android unit tests, manifest `INTERNET` checks, and APK builds run automatically
 
 ## Contributing
 
-We welcome **substantive contributions only** (new watch drivers, real bug fixes, or features — no drive-by micro-edits or minor test PRs). See [CONTRIBUTING.md](CONTRIBUTING.md) and browse [open `help wanted` issues](https://github.com/lilbordyyy/Watch-Time-Sync/issues?q=is%3Aopen+label%3A%22help+wanted%22):
+Issues, bug reports, and PRs are welcome. Check [CONTRIBUTING.md](CONTRIBUTING.md) or browse [open `help wanted` issues](https://github.com/lilbordyyy/Watch-Time-Sync/issues?q=is%3Aopen+label%3A%22help+wanted%22) if you want to help out:
 
 - **Add support for a new BLE smartwatch driver** ([#19](https://github.com/lilbordyyy/Watch-Time-Sync/issues/19)) — `help wanted`
 - **Declarative JSON watch profiles for app and CLI** ([#63](https://github.com/lilbordyyy/Watch-Time-Sync/issues/63)) — `help wanted`
@@ -139,7 +139,5 @@ We welcome **substantive contributions only** (new watch drivers, real bug fixes
 <div align="center">
 
 **Built by [lilbordyyy](https://github.com/lilbordyyy)** · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE) · [Support via Finance HQ](https://lilbordyyy.github.io/Finance-HQ/)
-
-<sub>Built and tested with help from Google Antigravity.</sub>
 
 </div>
