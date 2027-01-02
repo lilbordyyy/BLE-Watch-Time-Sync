@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping expand offline BLE time-sync support. We welcome **substantive contributions only** (new watch drivers, real bug fixes, or features) — we decline drive-by micro-PRs and isolated minor test PRs. Link a `help wanted` issue (or open an Issue to discuss first), disclose any AI assistance, and follow the privacy and clean-room rules below.
+Thanks for helping expand offline BLE time-sync support. Issues, bug reports, and PRs are welcome — open an Issue first for new drivers or bigger changes, and follow the privacy and clean-room rules below.
 
 ## Rules
 
