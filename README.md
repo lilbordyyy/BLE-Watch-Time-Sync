@@ -22,7 +22,7 @@ I built this because I got tired of vendor companion apps just to fix clock drif
 
 ## Highlights
 
-Think of this app like a quiet tap-to-set clock over Bluetooth: it connects, fixes your watch time, and gets out of the way.
+Connect over Bluetooth, set your watch clock, and disconnect — no background clutter.
 
 | Watch / Protocol | Driver ID | Status | Notes |
 | :--- | :--- | :--- | :--- |
